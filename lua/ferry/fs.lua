@@ -199,10 +199,24 @@ function uv_fs.fs_mkdir(m, path, _, cb)
   return answer(cb, ok, err)
 end
 
---- Our listing of the folder around `path` is out of date after we changed something in it.
+--- Our listings around `path` are out of date after we changed something there. The VM's own word
+--- about it can come later than the next question.
 function M.forget(m, path)
   local c = cache(m.link)
   c[vim.fs.dirname(path)], c[path], primed[path] = nil, nil, nil
+  for dir in pairs(c) do
+    if vim.startswith(dir, path .. "/") then
+      c[dir] = nil
+    end
+  end
+  -- Folders above it that were made just now are missing from their parent's listing.
+  local up, name = vim.fs.dirname(path):match("^(.*)/([^/]+)$")
+  while up and up ~= "" do
+    if c[up] and not (c[up][name] and c[up][name][2] == "directory") then
+      c[up] = nil
+    end
+    up, name = up:match("^(.*)/([^/]+)$")
+  end
 end
 
 --- A local copy of a file on the VM, for code that wants to read it with io or uv.
@@ -284,6 +298,25 @@ local function put(m, path, data)
   return ok and not ok.conflict, err
 end
 
+--- Adds to what the file has now, whatever our listing says, and never replaces a text we didn't read.
+local function append(m, path, data)
+  for _ = 1, 3 do
+    local old, err = m.link:call("read", { path }, 20000)
+    if not old or old.dir then
+      return nil, err or "it's a folder"
+    end
+    local res
+    res, err = m.link:call("save", { path, (old.data or "") .. data, { old.hash } }, 20000)
+    M.forget(m, path)
+    if not res then
+      return nil, err
+    elseif not res.conflict then
+      return true
+    end
+  end
+  return nil, "it keeps changing"
+end
+
 --- A stand-in for a file opened with io.open for writing: sent to the VM as a whole on close.
 local Out = {}
 Out.__index = Out
@@ -300,7 +333,7 @@ function Out:close()
   if self.m then
     local m = self.m
     self.m = nil
-    local ok, err = put(m, self.path, table.concat(self.parts))
+    local ok, err = (self.append and append or put)(m, self.path, table.concat(self.parts))
     return ok or nil, err
   end
 end
@@ -484,15 +517,9 @@ function M.install()
       local flags = ... or ""
       path = tidy(path)
       local tmp = vim.fn.tempname()
-      if flags:find("a") then
-        local old = M.fetch(m, path)
-        if old then
-          uv.fs_copyfile(old, tmp)
-        end
-      end
       orig(lines, tmp, flags)
       local fd = assert(io.open(tmp, "rb"))
-      local ok = put(m, path, fd:read("*a"))
+      local ok = (flags:find("a") and append or put)(m, path, fd:read("*a"))
       fd:close()
       real.fs_unlink(tmp)
       return ok and 0 or -1
@@ -521,16 +548,7 @@ function M.install()
       end
       return real.io_open(tmp, mode)
     end
-    local parts = {}
-    if mode:sub(1, 1) == "a" then
-      local tmp = M.fetch(m, path)
-      local fd = tmp and real.io_open(tmp, "rb")
-      if fd then
-        parts[1] = fd:read("*a")
-        fd:close()
-      end
-    end
-    return setmetatable({ m = m, path = path, parts = parts }, Out)
+    return setmetatable({ m = m, path = path, parts = {}, append = mode:sub(1, 1) == "a" }, Out)
   end
   real.io_lines = real.io_lines or io.lines
   io.lines = function(path, ...)

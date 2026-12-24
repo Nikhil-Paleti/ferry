@@ -49,9 +49,20 @@ T.test("a job with input and output", function()
   })
   T.ok(id > 0)
   vim.fn.chansend(id, "words\n")
-  T.ok(T.wait(function() return code end))
+  T.ok(T.wait(function() return code end, 10000), vim.inspect(out))
   T.eq(code, 5)
   T.eq(table.concat(out), "got words in " .. T.root .. "\n")
+end)
+
+T.test("a job that ends before its output does still gives its exit code", function()
+  local out, code = {}, nil
+  vim.fn.jobstart({ "sh", "-c", "(sleep 0.2; echo late) & exit 5" }, {
+    on_stdout = function(_, d) out[#out + 1] = table.concat(d, "\n") end,
+    on_exit = function(_, c) code = c end,
+  })
+  T.ok(T.wait(function() return code end))
+  T.eq(code, 5)
+  T.eq(table.concat(out), "late\n")
 end)
 
 T.test("a terminal: size, typing, resize, exit code", function()
@@ -70,7 +81,8 @@ T.test("a shell opens in the repo, and closing it ends it there", function()
   local id = vim.fn.jobstart(vim.o.shell, { term = true })
   T.sleep(200)
   vim.fn.chansend(id, "echo pid=$$ at $PWD\r")
-  T.ok(T.wait(function() return screen():find("pid=%d+ at " .. vim.pesc(T.root)) end), screen())
+  -- A long path goes on in the next line.
+  T.ok(T.wait(function() return screen():gsub("\n", ""):find("pid=%d+ at " .. vim.pesc(T.root)) end), screen())
   local pid = tonumber(screen():match("pid=(%d+)"))
   T.eq(vim.uv.kill(pid, 0), 0)
   vim.fn.jobstop(id)

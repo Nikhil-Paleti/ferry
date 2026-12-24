@@ -45,8 +45,10 @@ end)
 
 T.test("opening a file brings its folders along", function()
   local link = m.link
+  local heard
+  link:listen("dir", function(dir) heard = heard or dir == T.root end)
   T.put("x/y/z/deep.txt", "deep\n")
-  T.sleep(50)
+  T.ok(T.wait(function() return heard end), "the VM reports the new folder")
   T.edit(T.root .. "/x/y/z/deep.txt")
   T.sleep(20)
   local before = link.requests
@@ -88,6 +90,30 @@ T.test("reads, writes, makes, renames and deletes", function()
   T.eq(vim.fn.delete(d .. "/f"), 0)
   T.eq(T.get(d .. "/f"), nil)
   T.eq(io.open(d .. "/none"), nil)
+end)
+
+T.test("our own changes count at once, also before the VM reports them", function()
+  local heard = m.link.fast.dir
+  m.link.fast.dir = function() end
+  local d = T.root .. "/late"
+  T.eq(vim.fn.isdirectory(d), 0)
+  T.eq(vim.fn.mkdir(d .. "/deep/er", "p"), 1)
+  T.eq(vim.fn.isdirectory(d .. "/deep/er"), 1)
+  local f = d .. "/f"
+  T.eq(vim.fn.writefile({ "a" }, f), 0)
+  T.eq(vim.fn.readfile(f), { "a" })
+  -- Adding to a file starts from what it has now, not from what we know of it.
+  T.put(f, "theirs\n")
+  T.eq(vim.fn.writefile({ "b" }, f, "a"), 0)
+  T.eq(T.get(f), "theirs\nb\n")
+  T.put(d .. "/new", "theirs\n")
+  local out = io.open(d .. "/new", "a")
+  out:write("mine\n")
+  T.ok(out:close())
+  T.eq(T.get(d .. "/new"), "theirs\nmine\n")
+  T.eq(vim.fn.delete(d, "rf"), 0)
+  T.eq(vim.fn.isdirectory(d .. "/deep/er"), 0)
+  m.link.fast.dir = heard
 end)
 
 T.test("with callbacks too", function()

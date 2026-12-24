@@ -195,7 +195,7 @@ local function hook(link)
       end
       end_pipe(h.out[n])
       h.out[n] = nil
-      if h.ended and not next(h.out) then
+      if h.ended and not next(h.out) and (h.eof or 2) >= 2 then
         live[h.key] = nil
       end
     end
