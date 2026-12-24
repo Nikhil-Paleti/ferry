@@ -36,8 +36,8 @@ local function hook(link)
   end
   hooked[link] = true
   local file = require("ferry.file")
-  link:listen("changed", function(...)
-    file.changed(link, ...)
+  link:listen("changed", function(path, h, data)
+    file.changed(link, path, h, data, link.now)
   end)
   link:listen("up", function()
     if link.was_down then
@@ -149,6 +149,7 @@ function M.open(host, path)
     link:emit("listing", at.file.dirs)
   end
   if not at.dir then
+    at.file.seq = at.seq
     require("ferry.file").ahead(at.path, at.file)
   end
   vim.api.nvim_set_current_dir(at.root)
