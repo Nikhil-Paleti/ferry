@@ -209,7 +209,7 @@ function M.open(buf, link, root, path)
     warn(("could not show %s: %s"):format(path, ferr))
     return false
   end
-  s.bases = { res.hash }
+  s.bases, s.seq = { res.hash }, res.seq
   bo.readonly = res.ro == true
   attach(buf)
   unsaved.undo(buf, s, "r")
@@ -316,7 +316,7 @@ function M.settle(buf, s)
       short(s.path), s.conflict == "gone" and "deleted" or "changed"))
     return
   end
-  s.bases, s.conflict, s.under = { job.res.hash }, nil, nil
+  s.bases, s.conflict, s.under, s.seq = { job.res.hash }, nil, nil, job.res.seq
   require("ferry.fs").forget(s, s.path)
   if job.res.copy then
     warn("the VM's text you replaced is kept there in " .. job.res.copy)
@@ -337,7 +337,7 @@ function M.settle(buf, s)
     if s.external then
       local e = s.external
       s.external = nil
-      M.changed(s.link, s.path, e[1], e[2])
+      M.changed(s.link, s.path, e[1], e[2], e[3])
     end
   end
   if next_job then
@@ -461,13 +461,16 @@ local function reload(buf, s, data, h)
 end
 
 --- The VM says `path` now has the text with hash `h` ("" = deleted).
-function M.changed(link, path, h, data)
+function M.changed(link, path, h, data, seq)
   local buf, s = find(link, path)
+  if s and seq and seq < (s.seq or 0) then
+    return -- from before the text we have was read or saved, and told only now
+  end
   if not buf or not s.bases or vim.tbl_contains(s.bases, h) or not vim.api.nvim_buf_is_loaded(buf) then
     return
   end
   if s.saving then
-    s.external = { h, data } -- decide once the save under way has its answer
+    s.external = { h, data, seq } -- decide once the save under way has its answer
     return
   end
   if h == "" then
@@ -486,6 +489,7 @@ function M.changed(link, path, h, data)
         vim.schedule(function()
           if files[buf] == s and not vim.bo[buf].modified and not s.saving then
             reload(buf, s, res.data, res.hash)
+            s.seq = res.seq
           end
         end)
       end
