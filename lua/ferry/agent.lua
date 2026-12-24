@@ -315,7 +315,7 @@ local function list(dir)
   return out
 end
 
-local function check(path)
+local function check(path, sure)
   local seen = tracked[path]
   if not seen then
     return
@@ -327,6 +327,13 @@ local function check(path)
   local data, _, rst = nil, nil, nil
   if st then
     data, _, rst = read_all(path)
+  end
+  if data == "" and not sure then
+    -- Many programs empty a file before they write it. Wait for the text.
+    vim.defer_fn(function()
+      check(path, true)
+    end, 100)
+    return
   end
   local h = data and hash(data) or ""
   local changed = h ~= seen.hash
