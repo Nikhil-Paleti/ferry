@@ -47,6 +47,7 @@ local function hook(link)
     file.resume(link)
   end)
   link:listen("down", function(reason, was_up, fatal)
+    require("ferry.proc").lost(link)
     if was_up then
       link.was_down = true
       vim.notify(("ferry: lost the connection to %s (%s). Keep typing; saves go out when it is back."):format(link.host, reason), vim.log.levels.WARN)
@@ -54,6 +55,15 @@ local function hook(link)
       vim.notify(("ferry: can't connect to %s: %s"):format(link.host, reason), vim.log.levels.ERROR)
     end
   end)
+end
+
+--- Lets plugins run their programs on the VM. Not before a VM's repo is open,
+--- so it costs nothing for local work.
+function M.tools()
+  if not M.has_tools then
+    M.has_tools = true
+    vim.uv.spawn = require("ferry.proc").spawn
+  end
 end
 
 --- Makes `root` on `host` editable here.
@@ -70,6 +80,7 @@ function M.mount(host, root)
   local m = { host = host, root = root, link = link }
   table.insert(M.mounts, m)
   hook(link)
+  M.tools()
   link:connect()
 
   local file = require("ferry.file")
