@@ -317,6 +317,7 @@ function M.settle(buf, s)
     return
   end
   s.bases, s.conflict, s.under, s.seq = { job.res.hash }, nil, nil, job.seq
+  require("ferry.fs").forget(s, s.path)
   if job.res.copy then
     warn("the VM's text you replaced is kept there in " .. job.res.copy)
   end

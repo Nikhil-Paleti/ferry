@@ -1,6 +1,8 @@
 local uv = vim.uv
 local T = { failed = 0, passed = 0 }
 local tests = vim.env.FERRY_TESTS
+-- The "VM" is this computer, so the tests touch its files with functions ferry hasn't replaced.
+local open, mkdir, rename = io.open, vim.fn.mkdir, uv.fs_rename
 vim.opt.rtp:prepend(vim.fs.dirname(tests))
 T.dir = uv.fs_realpath(vim.fs.dirname(vim.env.XDG_STATE_HOME)) .. "/vm" -- run.sh makes this folder and removes it
 vim.fn.mkdir(T.dir .. "/repo/.git", "p")
@@ -15,14 +17,14 @@ vim.notify = function(m)
 end
 function T.put(name, text)
   local path = name:sub(1, 1) == "/" and name or T.root .. "/" .. name
-  vim.fn.mkdir(vim.fs.dirname(path), "p")
-  local f = assert(io.open(path, "wb"))
+  mkdir(vim.fs.dirname(path), "p")
+  local f = assert(open(path, "wb"))
   f:write(text)
   f:close()
   return path
 end
 function T.get(path)
-  local f = io.open(path, "rb")
+  local f = open(path, "rb")
   if not f then
     return nil
   end
@@ -30,6 +32,7 @@ function T.get(path)
   f:close()
   return s
 end
+T.rename = rename
 function T.wait(fn, ms)
   return (vim.wait(ms or 5000, fn, 5))
 end
@@ -81,10 +84,11 @@ function T.saved(buf, ms)
 end
 function T.temps()
   local n = {}
-  for name in vim.fs.dir(T.root, { depth = 5 }) do
-    if name:find(".ferry-", 1, true) then
-      n[#n + 1] = name
-    end
+  for _, name in ipairs(vim.fn.glob(T.root .. "/**/.ferry-*", true, true)) do
+    n[#n + 1] = name
+  end
+  for _, name in ipairs(vim.fn.glob(T.root .. "/.git/.ferry-*", true, true)) do
+    n[#n + 1] = name
   end
   return n
 end
@@ -97,7 +101,9 @@ function T.test(name, fn)
   local ok, err = xpcall(fn, function(e)
     return type(e) == "string" and e .. (vim.env.TRACE and debug.traceback("", 2) or "") or vim.inspect(e)
   end)
-  pcall(vim.cmd, "silent! %bwipeout!")
+  if not T.keep then
+    pcall(vim.cmd, "silent! %bwipeout!")
+  end
   if ok then
     T.passed = T.passed + 1
     io.stdout:write("ok   " .. name .. "\n")

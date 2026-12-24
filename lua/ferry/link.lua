@@ -94,6 +94,9 @@ function Link:receive(msg)
     end
   elseif kind == "hello" then
     self.info, self.state, self.tries, self.reason = msg[3], "up", 0, nil
+    if self.fast and self.fast.hello then
+      self.fast.hello()
+    end
     vim.schedule(function()
       self:emit("up", self.info)
     end)
@@ -313,6 +316,9 @@ end
 
 --- Like request, and waits. Keys typed meanwhile are kept; Ctrl-C stops the wait.
 function Link:call(name, args, timeout)
+  if vim.in_fast_event() then
+    return nil, "ferry can't wait for the VM here"
+  end
   local done, res, err, seq
   local id = self:request(name, args, function(r, e, n)
     done, res, err, seq = true, r, e, n

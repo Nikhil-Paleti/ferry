@@ -373,7 +373,7 @@ local function list(dir)
     n = n + 1
     local st = n <= 4000 and uv.fs_stat(dir .. "/" .. name)
     kind = kind or (st and st.type) or "file"
-    out[name] = st and { kind, st.type, st.size, st.mtime.sec, st.mode } or { kind, kind }
+    out[name] = st and { kind, st.type, st.size, st.mtime.sec, st.mode, st.mtime.nsec } or { kind, kind }
   end
   return out
 end
@@ -684,6 +684,51 @@ function op.kill(id, signal)
     p.handle:kill(signal)
   end
   return true
+end
+
+--- Names of all programs on the PATH, so the laptop can answer executable() by itself.
+function op.programs()
+  local names, seen = {}, {}
+  for dir in (vim.env.PATH or ""):gmatch("[^:]+") do
+    local fs = not seen[dir] and uv.fs_scandir(dir)
+    seen[dir] = true
+    while fs do
+      local name = uv.fs_scandir_next(fs)
+      if not name then
+        break
+      end
+      if not seen["/" .. name] and uv.fs_access(dir .. "/" .. name, "X") then
+        seen["/" .. name] = true
+        names[#names + 1] = name
+      end
+    end
+  end
+  return table.concat(names, "\n")
+end
+
+-- Single files, for tools that ask about paths no listing covers ------------------------------
+
+function op.stat(path, follow)
+  local st = (follow and uv.fs_stat or uv.fs_lstat)(path)
+  return st and { st.type, st.type, st.size, st.mtime.sec, st.mode, st.mtime.nsec } or false
+end
+
+function op.realpath(path)
+  return uv.fs_realpath(path) or false
+end
+
+function op.mkdir(path)
+  return vim.fn.mkdir(path, "p") == 1 or nil, "can't make " .. path
+end
+
+function op.rename(from, to)
+  local ok, err = uv.fs_rename(from, to)
+  return ok, err
+end
+
+--- `flags` as for Vim's delete(): "" a file, "d" an empty folder, "rf" everything below.
+function op.delete(path, flags)
+  return vim.fn.delete(path, flags) == 0 or nil, "can't delete " .. path
 end
 
 -- Loop ----------------------------------------------------------------------------------------
