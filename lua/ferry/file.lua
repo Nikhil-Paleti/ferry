@@ -3,6 +3,8 @@
 -- The rules every change here has to keep:
 --   1. A save never replaces text on the VM that this Neovim hasn't seen.
 --   2. A buffer counts as saved only when the VM has exactly its text.
+--   3. Unsaved text is always on this computer too, until it is saved or thrown away on purpose.
+local unsaved = require("ferry.unsaved")
 local uv = vim.uv
 local M = {}
 
@@ -12,6 +14,7 @@ local M = {}
 ---@field bases? string[] hashes of the VM's text we may replace; nil = never loaded, so never save
 ---@field saving? table { data, force, tick, done, res, err, offline }
 ---@field next? table a save asked for while one was under way
+---@field under? string hash of the VM's text below unsaved text that was brought back
 local files = {} ---@type table<integer, ferry.File>
 M.files = files
 
@@ -116,7 +119,17 @@ end
 -- Opening -------------------------------------------------------------------------------------
 
 local function forget(buf)
-  files[buf] = nil
+  local s = files[buf]
+  if not s then
+    return
+  end
+  files[buf], s.closed = nil, true
+  if s.timer then
+    s.timer:close()
+  end
+  if not s.saving then
+    unsaved.drop(s) -- else settle() decides
+  end
 end
 
 local function attach(buf)
@@ -127,6 +140,14 @@ local function attach(buf)
     end, { buffer = buf, desc = "Save and close" })
   end
   vim.api.nvim_buf_attach(buf, false, {
+    on_lines = function()
+      if not files[buf] then
+        return true
+      end
+      if not files[buf].filling then
+        unsaved.soon(buf, files[buf])
+      end
+    end,
     on_detach = function()
       vim.schedule(function()
         if files[buf] and not vim.api.nvim_buf_is_loaded(buf) then
@@ -146,7 +167,7 @@ function M.open(buf, link, root, path)
   end
   local s = { link = link, path = path }
   local bo = vim.bo[buf]
-  bo.swapfile = false -- it would not know which VM text it belongs to
+  bo.swapfile = false -- our own copy does this job, and knows which VM text it belongs to
   bo.buftype = ""
   if link.state ~= "up" then
     link:connect()
@@ -172,7 +193,15 @@ function M.open(buf, link, root, path)
     files[buf] = nil
     return "dir"
   end
+  if old then
+    old.closed = true
+    if old.timer then
+      old.timer:close()
+    end
+    unsaved.drop(old)
+  end
   files[buf] = s
+  s.filling = true
   bo.modifiable = true
   local levels = vim.bo[buf].undolevels
   bo.undolevels = -1
@@ -182,6 +211,7 @@ function M.open(buf, link, root, path)
   local ok, ferr = pcall(fill, res.data or "")
   bo.undolevels = levels
   bo.modified = false
+  s.filling = nil
   if not ok then
     s.unread = ferr
     bo.modifiable = false
@@ -191,6 +221,11 @@ function M.open(buf, link, root, path)
   s.bases = { res.hash }
   bo.readonly = res.ro == true
   attach(buf)
+  unsaved.undo(buf, s, "r")
+  local found = options().recovery and unsaved.find(link, path)
+  if found then
+    unsaved.restore(buf, s, found)
+  end
   return res.data and "read" or "new"
 end
 
@@ -238,6 +273,7 @@ function M.save(buf, force)
     s.next = nil
   end
   s.saving = job
+  unsaved.keep(buf, s)
   send_save(buf, s)
 end
 
@@ -289,23 +325,28 @@ function M.settle(buf, s)
       short(s.path), s.conflict == "gone" and "deleted" or "changed"))
     return
   end
-  s.bases, s.conflict = { job.res.hash }, nil
+  s.bases, s.conflict, s.under = { job.res.hash }, nil, nil
   if job.res.copy then
     warn("the VM's text you replaced is kept there in " .. job.res.copy)
   end
   if here then
     if vim.api.nvim_buf_get_changedtick(buf) == job.tick then
       mark_saved(buf, s)
+      unsaved.drop(s)
+      unsaved.undo(buf, s, "w")
       say(('"%s" %dL, %dB saved'):format(vim.fn.fnamemodify(s.path, ":~:."), vim.api.nvim_buf_line_count(buf), job.res.size))
     else
       -- Changed since, also when that was an undo to the text before this save.
       mark_saved(buf, s)
       vim.bo[buf].modified = true
+      unsaved.keep(buf, s)
     end
     vim.api.nvim_exec_autocmds("BufWritePost", { buffer = buf, modeline = false })
   end
   if next_job then
     go_on()
+  elseif not here then
+    unsaved.drop(s)
   end
 end
 
@@ -423,6 +464,15 @@ function M.setup(group)
   end })
   vim.api.nvim_create_autocmd("QuitPre", { group = group, callback = function()
     M.wait(vim.tbl_keys(files))
+  end })
+  vim.api.nvim_create_autocmd("VimLeavePre", { group = group, callback = function()
+    for buf, s in pairs(files) do
+      if vim.v.dying > 0 then
+        unsaved.keep(buf, s) -- the window or the machine is going away
+      elseif not s.saving then
+        unsaved.drop(s) -- :q! means it
+      end
+    end
   end })
   vim.api.nvim_create_autocmd("BufWipeout", { group = group, callback = function(ev)
     forget(ev.buf)

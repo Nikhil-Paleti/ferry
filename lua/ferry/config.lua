@@ -8,6 +8,8 @@ M.options = {
   retry_ms = 250,
   --- How long opening a file may keep you waiting.
   read_ms = 20000,
+  --- Keep unsaved text on this computer, so a crash loses nothing.
+  recovery = true,
   --- Only for ferry's own tests: allow a folder that also exists on this computer.
   same_machine = false,
 }
