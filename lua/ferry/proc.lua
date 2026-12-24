@@ -182,12 +182,17 @@ local function hook(link)
       local p = h.out[n]
       if p and not p:is_closing() then
         p:write(data)
+      elseif h.on_data then
+        h.on_data(data, n)
       end
     end
   end
   link.fast.eof = function(id, n)
     local h = find(id)
     if h then
+      if h.on_eof then
+        h.on_eof()
+      end
       end_pipe(h.out[n])
       h.out[n] = nil
       if h.ended and not next(h.out) and (h.eof or 2) >= 2 then
@@ -202,7 +207,7 @@ local function hook(link)
         require("ferry.disk").write(path, data)
       end
       finish(h, code, signal)
-      if next(h.out) then
+      if next(h.out) or (h.eof and h.eof < 2) then
         live[h.key] = h -- its output is still coming
       end
     end
@@ -261,6 +266,65 @@ function M.remote(m, cwd, cmd, opts, on_exit)
     end)
   end
   return h, h.pid
+end
+
+--- Runs what a relay (job.lua) asks for. `send` answers it.
+function M.attach(w, send)
+  local link = w.mount.link
+  if link.state ~= "up" then
+    send("out", 2, "ferry: no connection to " .. w.mount.host .. "\r\n")
+    send("exit", 1)
+    return { ended = true }
+  end
+  hook(link)
+  local id = next_id
+  next_id = id + 1
+  local h = setmetatable({ link = link, id = id, key = link.gen .. ":" .. id, out = {} }, Handle)
+  h.on_data = function(data, n)
+    send("out", n, data)
+  end
+  h.on_exit = function(code)
+    if link.state ~= "up" then
+      send("out", 2, "\r\nferry: the connection was lost\r\n")
+    end
+    h.code = code
+    if w.term or h.eof == 2 or link.state ~= "up" then
+      send("exit", code)
+    end
+  end
+  live[h.key] = h
+  local cmd = w.cmd and vim.deepcopy(w.cmd)
+  if w.term then
+    link:send("term", id, { cmd = cmd, cwd = w.cwd, env = w.env, width = w.width, height = w.height, home = uv.os_homedir() })
+  else
+    h.eof = 0
+    h.on_eof = function()
+      h.eof = h.eof + 1
+      if h.eof == 2 and h.code then
+        send("exit", h.code)
+      end
+    end
+    link:send("spawn", id, {
+      cmd = table.remove(cmd, 1), args = cmd, cwd = w.cwd, env = w.env, home = uv.os_homedir(), stdin = true, stdout = true, stderr = true,
+    })
+  end
+  return {
+    input = function(data)
+      if data then
+        link:send(w.term and "keys" or "write", id, data)
+      elseif not w.term then
+        link:send("close", id)
+      end
+    end,
+    resize = function(width, height)
+      link:send("resize", id, width, height)
+    end,
+    kill = function()
+      if not h.ended then
+        link:send(w.term and "hangup" or "kill", id, "sigterm")
+      end
+    end,
+  }
 end
 
 function M.spawn(cmd, opts, on_exit)

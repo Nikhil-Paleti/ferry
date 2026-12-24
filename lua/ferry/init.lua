@@ -67,7 +67,9 @@ function M.tools()
     M.has_tools = true
     require("ferry.fs").install()
     vim.uv.spawn = require("ferry.proc").spawn
+    require("ferry.job").install()
     require("ferry.lsp").install()
+    require("ferry.cwd").install()
   end
 end
 
@@ -131,6 +133,7 @@ function M.open(host, path)
   end
   local m = M.mount(host, at.root)
   M.remember(host, at.root)
+  vim.api.nvim_set_current_dir(at.root)
   if not at.dir or at.path ~= at.root then
     vim.cmd.edit(vim.fn.fnameescape(at.path))
   end
