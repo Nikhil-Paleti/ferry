@@ -72,20 +72,6 @@ T.test("connection cut at every point of the answer", function()
   T.ok(new >= 10, "the save had already landed: " .. new)
 end)
 
-T.test("a save that lands twice is no conflict", function()
-  local p = T.put("twice.txt", "one\n")
-  local b = T.edit(p)
-  local line = ("x"):rep(20000000)
-  T.put("same.txt", line .. "\n")
-  T.set(b, 0, 1, { line })
-  vim.cmd("write")
-  -- The process of the lost connection finishes this save while the new one is at it.
-  T.ok(T.wait(function() return #T.temps() > 0 end, 10000), "being saved")
-  vim.uv.fs_rename(T.root .. "/same.txt", p)
-  T.ok(T.saved(b, 10000))
-  T.eq(T.said("NOT saved"), false)
-end)
-
 T.test("typing goes on without a connection, and is saved when it is back", function()
   local p = T.put("offline.txt", "one\n")
   local b = T.edit(p)
@@ -131,34 +117,6 @@ T.test("clean files catch up with the VM after a break", function()
   T.ok(T.wait(function() return vim.api.nvim_buf_get_lines(b, 0, 1, false)[1] == "newer" end, 12000))
 end)
 
-T.test("an old change that arrives late doesn't undo a newer save", function()
-  local function big(n)
-    return ((tostring(n)):rep(999) .. "\n"):rep(1900)
-  end
-  for n = 1, 8 do
-    T.edit(T.put("big" .. n, big(n)))
-  end
-  local p = T.put("late.txt", "one\n")
-  local b = T.edit(p)
-  -- Changes to big files fill the line, and one to this file waits behind them.
-  local relay = T.link().proc:get_pid()
-  vim.uv.kill(relay, "sigstop")
-  for n = 1, 8 do
-    T.put("big" .. n, big(9 - n))
-  end
-  T.put(p, "theirs\n")
-  T.sleep(500)
-  vim.uv.kill(relay, "sigcont")
-  vim.cmd("edit!")
-  T.eq(vim.api.nvim_buf_get_lines(b, 0, -1, false), { "theirs" })
-  T.set(b, 0, 1, { "mine" })
-  vim.cmd("write")
-  T.ok(T.saved(b, 8000))
-  T.sleep(500)
-  T.eq(vim.api.nvim_buf_get_lines(b, 0, -1, false), { "mine" })
-  T.eq(T.get(p), "mine\n")
-end)
-
 T.test("a stalled network is noticed, and typing and :w never wait for it", function()
   local p = T.put("stall.txt", "one\n")
   local b = T.edit(p)
@@ -197,4 +155,83 @@ T.test("a save stuck in an old connection can't undo a newer one", function()
   T.eq(vim.bo[b].modified, false)
 end)
 
+T.test("a report from before a file was read or saved says nothing about it", function()
+  local p, link = T.put("report.txt", "one\n"), T.link()
+  T.edit(p)
+  local receive = link.receive
+  local held
+  link.receive = function(self, msg)
+    if msg[2] == "changed" then
+      held = msg
+    elseif held and type(msg[3]) == "table" and msg[3].hash then
+      -- Report and answer come out of the network together.
+      receive(self, held)
+      held = nil
+      receive(self, msg)
+    else
+      receive(self, msg)
+    end
+  end
+  T.put(p, "two\n")
+  T.ok(T.wait(function() return held end))
+  T.put(p, "three\n")
+  T.sleep(200)
+  held[4], held[5] = vim.fn.sha256(vim.base64.encode("two\n")), "two\n"
+  vim.cmd("bwipeout!")
+  local b = T.edit(p)
+  T.set(b, 0, 1, { "mine" })
+  vim.cmd("write")
+  T.ok(T.saved(b))
+  T.sleep(50)
+  link.receive = receive
+  T.eq(vim.api.nvim_buf_get_lines(b, 0, -1, false), { "mine" })
+  T.set(b, 0, 1, { "mine again" })
+  vim.cmd("write")
+  T.ok(T.saved(b))
+  T.eq(T.get(p), "mine again\n")
+end)
+
+-- These two write big files. The system can stop us for a moment while it works on those, so they
+-- come after the test that measures pauses.
+T.test("a save that lands twice is no conflict", function()
+  local p = T.put("twice.txt", "one\n")
+  local b = T.edit(p)
+  local line = ("x"):rep(20000000)
+  T.put("same.txt", line .. "\n")
+  T.set(b, 0, 1, { line })
+  vim.cmd("write")
+  -- The process of the lost connection finishes this save while the new one is at it.
+  T.ok(T.wait(function() return #T.temps() > 0 end, 10000), "being saved")
+  vim.uv.fs_rename(T.root .. "/same.txt", p)
+  T.ok(T.saved(b, 10000))
+  T.eq(T.said("NOT saved"), false)
+end)
+
+T.test("an old change that arrives late doesn't undo a newer save", function()
+  local function big(n)
+    return ((tostring(n)):rep(999) .. "\n"):rep(1900)
+  end
+  for n = 1, 8 do
+    T.edit(T.put("big" .. n, big(n)))
+  end
+  local p = T.put("late.txt", "one\n")
+  local b = T.edit(p)
+  -- Changes to big files fill the line, and one to this file waits behind them.
+  local relay = T.link().proc:get_pid()
+  vim.uv.kill(relay, "sigstop")
+  for n = 1, 8 do
+    T.put("big" .. n, big(9 - n))
+  end
+  T.put(p, "theirs\n")
+  T.sleep(500)
+  vim.uv.kill(relay, "sigcont")
+  vim.cmd("edit!")
+  T.eq(vim.api.nvim_buf_get_lines(b, 0, -1, false), { "theirs" })
+  T.set(b, 0, 1, { "mine" })
+  vim.cmd("write")
+  T.ok(T.saved(b, 8000))
+  T.sleep(500)
+  T.eq(vim.api.nvim_buf_get_lines(b, 0, -1, false), { "mine" })
+  T.eq(T.get(p), "mine\n")
+end)
 T.finish()
