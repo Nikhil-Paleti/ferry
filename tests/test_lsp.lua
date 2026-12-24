@@ -80,6 +80,17 @@ T.test("a jump doesn't wait for the file again", function()
   T.ok(T.saved(j), "and it saves as usual")
 end)
 
+T.test("a file that changes after it was fetched ahead opens with its new text", function()
+  local p = T.put("soon.txt", "old\n")
+  local got
+  require("ferry.file").prefetch(m.link, { p }, function() got = true end)
+  T.ok(T.wait(function() return got end))
+  T.put(p, "new\n")
+  T.sleep(300)
+  T.edit(p)
+  T.eq(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "new" })
+end)
+
 T.test("comes back after a lost connection, without an error", function()
   local old = clients(b)[1].id
   T.notes = {}
