@@ -180,6 +180,60 @@ local function new_mode()
   return bit.band(438, bit.bnot(umask))
 end
 
+--- Swaps two files in one step. False where the system or the disk can't.
+local exchange
+do
+  local ok, ffi = pcall(require, "ffi")
+  if ok and jit.os == "OSX" then
+    pcall(ffi.cdef, "int renamex_np(const char *, const char *, unsigned int);")
+    exchange = function(a, b)
+      return ffi.C.renamex_np(a, b, 2) == 0
+    end
+  elseif ok then
+    pcall(ffi.cdef, "int renameat2(int, const char *, int, const char *, unsigned int);")
+    exchange = function(a, b)
+      return ffi.C.renameat2(-100, a, -100, b, 2) == 0
+    end
+  end
+end
+local function swap(a, b)
+  local ok, done = pcall(exchange, a, b)
+  return ok and done
+end
+
+--- Moves `tmp` to `path`, where the file with `st` was a moment ago (nil: no file). Another program
+--- can write there at any moment, also right now. Its text is never lost: a swap gives us the file
+--- that was there, and if it isn't the one we know, it goes back.
+local function put_in_place(tmp, path, st)
+  local now = uv.fs_stat(path)
+  if (st and not same_file(st, now)) or (not st and now) then
+    return nil, "changed"
+  end
+  if not st then
+    local ok, err, name = uv.fs_link(tmp, path) -- refuses when there is a file now
+    if ok then
+      uv.fs_unlink(tmp)
+      return true
+    elseif name == "EEXIST" then
+      return nil, "changed"
+    end
+    return uv.fs_rename(tmp, path)
+  end
+  local mine = uv.fs_stat(tmp)
+  if not swap(tmp, path) then
+    return uv.fs_rename(tmp, path)
+  end
+  if same_file(st, uv.fs_stat(tmp)) then
+    uv.fs_unlink(tmp)
+    return true
+  end
+  swap(tmp, path)
+  if not same_file(mine, uv.fs_stat(tmp)) then
+    keep_copy(path, read_all(tmp) or "") -- and one more came in between
+  end
+  return nil, "changed"
+end
+
 local function swap_in(path, data, st)
   local dirs = { temp_dir(path), vim.fs.dirname(path) }
   local err
@@ -208,14 +262,11 @@ local function swap_in(path, data, st)
         end
         uv.fs_close(fd)
         if ok then
-          -- Last look: a jj or git operation may have run since we read the file.
-          local now = uv.fs_stat(path)
-          if (st and not same_file(st, now)) or (not st and now) then
+          ok, err = put_in_place(tmp, path, st)
+          if err == "changed" then
             uv.fs_unlink(tmp)
-            return nil, "changed"
-          end
-          ok, err = uv.fs_rename(tmp, path)
-          if ok then
+            return nil, err
+          elseif ok then
             local dfd = uv.fs_open(vim.fs.dirname(path), "r", 0)
             if dfd then
               uv.fs_fsync(dfd)
