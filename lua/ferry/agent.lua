@@ -37,6 +37,122 @@ local function send(msg, is_bulk)
   pump()
 end
 
+-- Files ---------------------------------------------------------------------------------------
+
+-- base64 first: Neovim's sha256 takes no NUL bytes.
+local function hash(data)
+  return vim.fn.sha256(vim.base64.encode(data))
+end
+
+local function read_all(path)
+  local fd, err = uv.fs_open(path, "r", 0)
+  if not fd then
+    return nil, err
+  end
+  local st = uv.fs_fstat(fd)
+  local parts, at = {}, 0
+  while true do
+    local chunk, rerr = uv.fs_read(fd, 4194304, at)
+    if not chunk then
+      uv.fs_close(fd)
+      return nil, rerr
+    end
+    if chunk == "" then
+      break
+    end
+    parts[#parts + 1] = chunk
+    at = at + #chunk
+  end
+  uv.fs_close(fd)
+  return table.concat(parts), nil, st
+end
+
+-- Folders -------------------------------------------------------------------------------------
+
+local watched, sent = {}, {} -- dir -> fs_event; dir -> true once the laptop has its listing
+
+local function list(dir)
+  local fs = uv.fs_scandir(dir)
+  if not fs then
+    return nil
+  end
+  local out, n = {}, 0
+  while true do
+    local name, kind = uv.fs_scandir_next(fs)
+    if not name then
+      break
+    end
+    n = n + 1
+    local st = n <= 4000 and uv.fs_stat(dir .. "/" .. name)
+    kind = kind or (st and st.type) or "file"
+    out[name] = st and { kind, st.type, st.size, st.mtime.sec, st.mode } or { kind, kind }
+  end
+  return out
+end
+
+local function watch(dir)
+  if watched[dir] then
+    return
+  end
+  local ev = uv.new_fs_event()
+  if not ev or not ev:start(dir, {}, vim.schedule_wrap(function()
+    if sent[dir] then
+      sent[dir] = nil
+      send({ 0, "dir", dir })
+    end
+  end)) then
+    return
+  end
+  watched[dir] = ev
+end
+
+--- Listings of `path`'s folders up to `root` that the laptop doesn't have yet.
+local function parents(path, root)
+  local out, dir = {}, vim.fs.dirname(path)
+  while dir and (dir == root or vim.startswith(dir, root == "/" and "/" or root .. "/")) do
+    if not sent[dir] then
+      watch(dir)
+      out[dir] = list(dir)
+      sent[dir] = out[dir] and true or nil
+    end
+    if dir == root or dir == "/" then
+      break
+    end
+    dir = vim.fs.dirname(dir)
+  end
+  return next(out) and out or nil
+end
+
+function op.ls(dir)
+  local out = list(dir)
+  if out then
+    watch(dir)
+    sent[dir] = true
+  end
+  return out or false
+end
+
+--- Text, hash and folders of a file.
+function op.read(path, root)
+  local st = uv.fs_stat(path)
+  local reply = { dirs = root and parents(path, root) }
+  if st and st.type == "directory" then
+    reply.dir = true
+    return reply
+  end
+  if st then
+    local data, err = read_all(path)
+    if not data then
+      return nil, err
+    end
+    reply.data, reply.hash = data, hash(data)
+    reply.ro = not uv.fs_access(path, "W")
+  else
+    reply.hash = ""
+  end
+  return reply
+end
+
 --- Where a path given to :Ferry leads: absolute, and the repo it is in.
 function op.locate(path)
   path = path:gsub("^~", home)
