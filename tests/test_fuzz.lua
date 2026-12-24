@@ -49,11 +49,9 @@ T.test("nothing is lost in a random session, seed " .. seed, function()
       look()
       local new = "theirs " .. step .. "\nend\n"
       theirs[new] = true
-      local f = io.open(p .. ".tmp", "wb")
-      f:write(new)
-      f:close()
+      T.put(p .. ".tmp", new)
       look()
-      vim.uv.fs_rename(p .. ".tmp", p)
+      T.rename(p .. ".tmp", p)
       cur = new
     elseif r <= 86 then
       log[#log + 1] = "cut"

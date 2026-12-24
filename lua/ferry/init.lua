@@ -45,6 +45,7 @@ local function hook(link)
       vim.notify("ferry: connected to " .. link.host .. " again")
     end
     file.resume(link)
+    require("ferry.proc").learn(link)
   end)
   link:listen("down", function(reason, was_up, fatal)
     require("ferry.proc").lost(link)
@@ -57,11 +58,12 @@ local function hook(link)
   end)
 end
 
---- Lets plugins run their programs on the VM. Not before a VM's repo is open,
+--- Lets plugins see the VM's files and run their programs there. Not before a VM's repo is open,
 --- so it costs nothing for local work.
 function M.tools()
   if not M.has_tools then
     M.has_tools = true
+    require("ferry.fs").install()
     vim.uv.spawn = require("ferry.proc").spawn
   end
 end
@@ -81,6 +83,7 @@ function M.mount(host, root)
   table.insert(M.mounts, m)
   hook(link)
   M.tools()
+  require("ferry.fs").cache(link)
   link:connect()
 
   local file = require("ferry.file")

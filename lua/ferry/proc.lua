@@ -10,6 +10,7 @@ for name in ([[ssh scp sftp ssh-add ssh-keygen open xdg-open wslview explorer.ex
   pbcopy pbpaste wl-copy wl-paste xclip xsel osascript win32yank.exe tmux]]):gmatch("%S+") do
   here[name] = true
 end
+M.here = here
 
 local next_id, live = 1, {} -- live: "<gen>:<id>" of a link -> process
 local spawn = require("ferry.link").spawn
@@ -268,6 +269,40 @@ function M.spawn(cmd, opts, on_exit)
     return M.remote(m, cwd, cmd, opts, on_exit)
   end
   return spawn(cmd, opts, on_exit)
+end
+
+local function take(link, list)
+  link.programs = {}
+  for p in list:gmatch("[^\n]+") do
+    link.programs[p] = true
+  end
+end
+
+--- Asks for the names of the VM's programs in the background.
+function M.learn(link)
+  link:request("programs", {}, function(list)
+    if list then
+      take(link, list)
+    end
+  end)
+end
+
+--- Is there a program `name` on the VM?
+function M.executable(link, name)
+  if name:find("/", 1, true) then
+    local st = link:call("stat", { name, true }, 5000)
+    if st then
+      return st[1] == "file" and bit.band(st[5], 73) ~= 0
+    end
+    name = vim.fs.basename(name)
+  end
+  if not link.programs and not vim.in_fast_event() then
+    local list = link:call("programs", {}, 5000)
+    if list then
+      take(link, list)
+    end
+  end
+  return link.programs ~= nil and link.programs[name] == true
 end
 
 return M
