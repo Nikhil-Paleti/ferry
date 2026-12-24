@@ -645,6 +645,53 @@ function op.kill(id, signal)
   return true
 end
 
+--- Programs in a terminal of their own.
+local terms = {} -- id -> job
+function op.term(id, o)
+  local cmd = o.cmd or { vim.env.SHELL or "sh", "-l" }
+  if type(cmd) == "table" then
+    cmd[1] = find_program(cmd[1], o.home)
+  end
+  local ok, job = pcall(vim.fn.jobstart, cmd, {
+    cwd = o.cwd, env = vim.tbl_extend("force", { TERM = "xterm-256color" }, o.env or {}), pty = true, width = o.width, height = o.height,
+    on_stdout = function(_, data)
+      send({ 0, "out", id, 1, (table.concat(data, "\n"):gsub("%z", "\n")) }, true)
+    end,
+    on_exit = function(_, code)
+      terms[id] = nil
+      send({ 0, "exit", id, code, 0 }, true)
+    end,
+  })
+  if not ok or job <= 0 then
+    send({ 0, "out", id, 1, "ferry: can't start " .. vim.inspect(cmd) .. "\r\n" }, true)
+    send({ 0, "exit", id, 127, 0 }, true)
+  else
+    terms[id] = job
+  end
+  return true
+end
+
+function op.keys(id, data)
+  if terms[id] then
+    vim.fn.chansend(terms[id], data)
+  end
+  return true
+end
+
+function op.resize(id, width, height)
+  if terms[id] then
+    vim.fn.jobresize(terms[id], width, height)
+  end
+  return true
+end
+
+function op.hangup(id)
+  if terms[id] then
+    vim.fn.jobstop(terms[id])
+  end
+  return true
+end
+
 --- Names of all programs on the PATH, so the laptop can answer executable() by itself.
 function op.programs()
   local names, seen = {}, {}
