@@ -4,6 +4,7 @@
 --   1. A save never replaces text on the VM that this Neovim hasn't seen.
 --   2. A buffer counts as saved only when the VM has exactly its text.
 --   3. Unsaved text is always on this computer too, until it is saved or thrown away on purpose.
+local disk = require("ferry.disk")
 local unsaved = require("ferry.unsaved")
 local uv = vim.uv
 local M = {}
@@ -42,20 +43,9 @@ end
 -- Neovim's own reader and writer do the work, through a private temp file, so encodings, line
 -- endings, byte order marks and a missing last newline come out as they would for a local file.
 
-local function temp_file(data)
-  local tmp = vim.fn.tempname()
-  local fd = assert(uv.fs_open(tmp, "wx", 384))
-  local at = 0
-  while at < #data do
-    at = at + assert(uv.fs_write(fd, at == 0 and data or data:sub(at + 1), at))
-  end
-  uv.fs_close(fd)
-  return tmp
-end
-
 --- Puts `data` in the empty current buffer.
 local function fill(data)
-  local tmp = temp_file(data)
+  local tmp = disk.temp(data)
   local ok, err = pcall(vim.cmd, "silent noautocmd keepalt lockmarks 0read ++edit " .. vim.fn.fnameescape(tmp))
   uv.fs_unlink(tmp)
   if not ok then
@@ -82,14 +72,14 @@ local function bytes(buf, force, line1, line2)
   local ok, err = pcall(vim.api.nvim_buf_call, buf, function()
     vim.cmd(("silent noautocmd keepalt lockmarks %swrite%s %s"):format(range, force and "!" or "", vim.fn.fnameescape(tmp)))
   end)
-  local fd = ok and uv.fs_open(tmp, "r", 0)
-  if not fd then
-    uv.fs_unlink(tmp)
-    return nil, (tostring(err):gsub("^.-(E%d+:)", "%1"))
+  local data, rerr
+  if ok then
+    data, rerr = disk.read(tmp)
   end
-  local data = uv.fs_read(fd, uv.fs_fstat(fd).size, 0) or ""
-  uv.fs_close(fd)
   uv.fs_unlink(tmp)
+  if not data then
+    return nil, (tostring(rerr or err):gsub("^.-(E%d+:)", "%1"))
+  end
   return data
 end
 

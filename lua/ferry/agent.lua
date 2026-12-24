@@ -134,7 +134,7 @@ end
 -- For a file that can't be swapped (hard links, a folder we can't write to): the whole new text is
 -- here already, the old text goes back if the disk refuses the new one, and a copy of it stays
 -- until the write is done, in case the VM dies half way.
-local function write_in_place(path, data, old)
+local function write_in_place(path, data, old, st)
   local copy = keep_copy(path, old)
   local fd, err = uv.fs_open(path, "r+", 0)
   if not fd then
@@ -144,6 +144,13 @@ local function write_in_place(path, data, old)
     return nil, err
   end
   local ok
+  if not same_file(st, uv.fs_stat(path)) then
+    uv.fs_close(fd)
+    if copy then
+      uv.fs_unlink(copy)
+    end
+    return nil, "changed" -- the last look, as in swap_in
+  end
   ok, err = write_all(fd, data)
   if ok then
     ok, err = uv.fs_ftruncate(fd, #data)
@@ -163,6 +170,60 @@ local umask
 local function new_mode()
   umask = umask or tonumber(vim.trim(vim.fn.system("umask")), 8) or 18
   return bit.band(438, bit.bnot(umask))
+end
+
+--- Swaps two files in one step. False where the system or the disk can't.
+local exchange
+do
+  local ok, ffi = pcall(require, "ffi")
+  if ok and jit.os == "OSX" then
+    pcall(ffi.cdef, "int renamex_np(const char *, const char *, unsigned int);")
+    exchange = function(a, b)
+      return ffi.C.renamex_np(a, b, 2) == 0
+    end
+  elseif ok then
+    pcall(ffi.cdef, "int renameat2(int, const char *, int, const char *, unsigned int);")
+    exchange = function(a, b)
+      return ffi.C.renameat2(-100, a, -100, b, 2) == 0
+    end
+  end
+end
+local function swap(a, b)
+  local ok, done = pcall(exchange, a, b)
+  return ok and done
+end
+
+--- Moves `tmp` to `path`, where the file with `st` was a moment ago (nil: no file). Another program
+--- can write there at any moment, also right now. Its text is never lost: a swap gives us the file
+--- that was there, and if it isn't the one we know, it goes back.
+local function put_in_place(tmp, path, st)
+  local now = uv.fs_stat(path)
+  if (st and not same_file(st, now)) or (not st and now) then
+    return nil, "changed"
+  end
+  if not st then
+    local ok, err, name = uv.fs_link(tmp, path) -- refuses when there is a file now
+    if ok then
+      uv.fs_unlink(tmp)
+      return true
+    elseif name == "EEXIST" then
+      return nil, "changed"
+    end
+    return uv.fs_rename(tmp, path)
+  end
+  local mine = uv.fs_stat(tmp)
+  if not swap(tmp, path) then
+    return uv.fs_rename(tmp, path)
+  end
+  if same_file(st, uv.fs_stat(tmp)) then
+    uv.fs_unlink(tmp)
+    return true
+  end
+  swap(tmp, path)
+  if not same_file(mine, uv.fs_stat(tmp)) then
+    keep_copy(path, read_all(tmp) or "") -- and one more came in between
+  end
+  return nil, "changed"
 end
 
 local function swap_in(path, data, st)
@@ -193,14 +254,11 @@ local function swap_in(path, data, st)
         end
         uv.fs_close(fd)
         if ok then
-          -- Last look: a jj or git operation may have run since we read the file.
-          local now = uv.fs_stat(path)
-          if (st and not same_file(st, now)) or (not st and now) then
+          ok, err = put_in_place(tmp, path, st)
+          if err == "changed" then
             uv.fs_unlink(tmp)
-            return nil, "changed"
-          end
-          ok, err = uv.fs_rename(tmp, path)
-          if ok then
+            return nil, err
+          elseif ok then
             local dfd = uv.fs_open(vim.fs.dirname(path), "r", 0)
             if dfd then
               uv.fs_fsync(dfd)
@@ -240,7 +298,7 @@ end
 
 --- Saves `data` only if the file still has a text the laptop knows (`bases`: hashes, "" = no file).
 --- Old text stays whole until the new text is on disk.
-function op.save(path, data, bases, force)
+function op.save(path, data, bases, force, again)
   if superseded() then
     return nil, "a newer connection took over"
   end
@@ -257,7 +315,7 @@ function op.save(path, data, bases, force)
   end
   if not vim.tbl_contains(bases, now) then
     if not force then
-      return { conflict = old and "changed" or "gone" }
+      return { conflict = old and "changed" or "gone", now = now }
     end
     copy = old and keep_copy(path, old)
   end
@@ -266,16 +324,21 @@ function op.save(path, data, bases, force)
   end
   local ok, err
   if st and st.nlink > 1 then
-    ok, err = write_in_place(real, data, old)
+    ok, err = write_in_place(real, data, old, st)
   else
     ok, err = swap_in(real, data, st)
     if not ok and err ~= "changed" and old then
-      ok, err = write_in_place(real, data, old)
+      ok, err = write_in_place(real, data, old, st)
     end
   end
   if not ok then
     if err == "changed" then
-      return { conflict = "changed" }
+      -- Look at what is there now. After a lost connection it can be this same save, by the process
+      -- before this one.
+      if again == 3 then
+        return { conflict = "changed" }
+      end
+      return op.save(path, data, bases, force, (again or 0) + 1)
     end
     return nil, err
   end

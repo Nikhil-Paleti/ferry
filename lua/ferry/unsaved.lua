@@ -1,5 +1,6 @@
 -- Unsaved text, kept on this computer until the VM has it, and undo history that outlives Neovim.
 -- Swap files can't do this job: they don't know which VM text the changes were made to.
+local disk = require("ferry.disk")
 local uv = vim.uv
 local M = {}
 
@@ -44,20 +45,14 @@ function M.keep(buf, s)
     fileformat = bo.fileformat, fileencoding = bo.fileencoding, bomb = bo.bomb, endofline = bo.endofline, binary = bo.binary,
   })
   local name = copy_name(s)
-  local fd = uv.fs_open(name .. ".new", "w", 384)
-  if fd then
-    local all = meta .. "\n" .. table.concat(lines, "\n")
-    local whole = uv.fs_write(fd, all, 0) == #all
-    uv.fs_close(fd)
-    if whole then
-      uv.fs_rename(name .. ".new", name)
-      s.copied = vim.api.nvim_buf_get_changedtick(buf)
-    else
-      uv.fs_unlink(name .. ".new") -- an older whole copy beats a new half one
-    end
-    fd = whole
+  local whole = disk.write(name .. ".new", meta .. "\n" .. table.concat(lines, "\n"))
+  if whole then
+    uv.fs_rename(name .. ".new", name)
+    s.copied = vim.api.nvim_buf_get_changedtick(buf)
+  else
+    uv.fs_unlink(name .. ".new") -- an older whole copy beats a new half one
   end
-  if not fd and not s.copy_failed then
+  if not whole and not s.copy_failed then
     s.copy_failed = true
     warn("can't keep a copy of your unsaved text on this computer. Is the disk full?")
   end
@@ -107,11 +102,7 @@ function M.find(link, path)
   for name in vim.fs.dir(dir) do
     local pid = name:match("^" .. k .. "%-(%d+)$")
     if pid and (tonumber(pid) == uv.os_getpid() or uv.kill(tonumber(pid), 0) ~= 0) then
-      local fd = uv.fs_open(dir .. "/" .. name, "r", 0)
-      local all = fd and uv.fs_read(fd, uv.fs_fstat(fd).size, 0) or ""
-      if fd then
-        uv.fs_close(fd)
-      end
+      local all = disk.read(dir .. "/" .. name) or ""
       local head, text = all:match("^([^\n]*)\n(.*)$")
       local ok, meta = pcall(vim.json.decode, head or "")
       if ok and meta.path == path and (not best or meta.time > best.meta.time) then
