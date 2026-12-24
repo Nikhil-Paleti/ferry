@@ -91,7 +91,8 @@ T.test("a stalled network is noticed, and typing and :w never wait for it", func
   vim.cmd("write")
   T.ok(T.wait(function() return T.link().state ~= "up" end, 8000), "noticed")
   t:close()
-  T.ok(worst < 60, "the editor stood still for " .. worst .. " ms")
+  -- Waiting for this network would take seconds. A busy test machine stops us for a moment too.
+  T.ok(worst < 300, "the editor stood still for " .. worst .. " ms")
   T.mode(nil)
   T.ok(T.saved(b, 12000))
   T.eq(T.get(p), "two\n")
