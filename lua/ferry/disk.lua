@@ -1,6 +1,6 @@
 -- Whole files on this computer. One read or write call may handle only a part, so these repeat it.
 local uv = vim.uv
-local open = uv.fs_open -- the real one, whatever a plugin puts in its place later
+local open = uv.fs_open -- the real one, also after ferry.fs has put its own in place
 local M = {}
 
 function M.read(path)

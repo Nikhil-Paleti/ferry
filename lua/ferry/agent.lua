@@ -118,6 +118,14 @@ local function temp_name(dir)
   return ("%s/.ferry-%d-%d"):format(dir, uv.os_getpid(), seq)
 end
 
+local tracked = {} -- path -> { hash, st }: files open on the laptop
+
+local function remember(path, h, st)
+  if tracked[path] then
+    tracked[path] = { hash = h, st = st }
+  end
+end
+
 --- Keeps a copy of text that is about to be replaced on purpose.
 local function keep_copy(path, data)
   local dir = state_dir .. "/replaced"
@@ -311,6 +319,7 @@ function op.save(path, data, bases, force, again)
   local copy
   if now == want then
     -- Already there: the reply to an earlier try got lost.
+    remember(path, want, st)
     return { hash = want, size = #data }
   end
   if not vim.tbl_contains(bases, now) then
@@ -342,6 +351,7 @@ function op.save(path, data, bases, force, again)
     end
     return nil, err
   end
+  remember(path, want, uv.fs_stat(path))
   return { hash = want, size = #data, copy = copy }
 end
 
@@ -368,15 +378,47 @@ local function list(dir)
   return out
 end
 
+local function check(path, sure)
+  local seen = tracked[path]
+  if not seen then
+    return
+  end
+  local st = uv.fs_stat(path)
+  if same_file(seen.st, st) or (not st and seen.hash == "") then
+    return
+  end
+  local data, _, rst = nil, nil, nil
+  if st then
+    data, _, rst = read_all(path)
+  end
+  if data == "" and not sure then
+    -- Many programs empty a file before they write it. Wait for the text.
+    vim.defer_fn(function()
+      check(path, true)
+    end, 100)
+    return
+  end
+  local h = data and hash(data) or ""
+  local changed = h ~= seen.hash
+  tracked[path] = { hash = h, st = rst }
+  if changed then
+    -- In line with the replies: a change from before a save must not be heard after it.
+    send({ 0, "changed", path, h, data and #data <= 2097152 and data or nil })
+  end
+end
+
 local function watch(dir)
   if watched[dir] then
     return
   end
   local ev = uv.new_fs_event()
-  if not ev or not ev:start(dir, {}, vim.schedule_wrap(function()
+  if not ev or not ev:start(dir, {}, vim.schedule_wrap(function(_, name)
     if sent[dir] then
       sent[dir] = nil
       send({ 0, "dir", dir })
+    end
+    if name then
+      check(dir .. "/" .. name)
     end
   end)) then
     return
@@ -410,8 +452,8 @@ function op.ls(dir)
   return out or false
 end
 
---- Text, hash and folders of a file.
-function op.read(path, root)
+--- Text, hash and folders of a file. `track` reports later changes to it.
+function op.read(path, root, track)
   local st = uv.fs_stat(path)
   local reply = { dirs = root and parents(path, root) }
   if st and st.type == "directory" then
@@ -419,16 +461,36 @@ function op.read(path, root)
     return reply
   end
   if st then
-    local data, err = read_all(path)
+    local data, err, rst = read_all(path)
     if not data then
       return nil, err
     end
     reply.data, reply.hash = data, hash(data)
     reply.ro = not uv.fs_access(path, "W")
+    st = rst
   else
     reply.hash = ""
   end
+  if track then
+    tracked[path] = { hash = reply.hash, st = st }
+    watch(vim.fs.dirname(path))
+  end
   return reply
+end
+
+--- After a reconnect: which of the laptop's open files changed meanwhile.
+function op.track(files)
+  for path, h in pairs(files) do
+    tracked[path] = { hash = h, st = false }
+    watch(vim.fs.dirname(path))
+    check(path)
+  end
+  return true
+end
+
+function op.untrack(path)
+  tracked[path] = nil
+  return true
 end
 
 --- Where a path given to :Ferry leads: absolute, and the repo it is in.
@@ -512,9 +574,12 @@ stdin:read_start(function(err, chunk)
   end
 end)
 
--- A way out when the laptop is gone.
+-- A slow fallback for folders without change events, and a way out when the laptop is gone.
 local tick = uv.new_timer()
 tick:start(3000, 3000, vim.schedule_wrap(function()
+  for path in pairs(tracked) do
+    check(path)
+  end
   if uv.now() - heard > 90000 or superseded() then
     done = true
   end
