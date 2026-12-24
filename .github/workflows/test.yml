@@ -1,0 +1,28 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Neovim 0.13.0
+        run: |
+          case "$(uname -s)-$(uname -m)" in
+            Linux-x86_64) name=nvim-linux-x86_64 ;;
+            Darwin-arm64) name=nvim-macos-arm64 ;;
+            Darwin-x86_64) name=nvim-macos-x86_64 ;;
+          esac
+          curl -fsSL "https://github.com/neovim/neovim/releases/download/v0.13.0/$name.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
+      - run: sh tests/globals.sh
+      - run: sh tests/par.sh
