@@ -149,6 +149,35 @@ local function attach(buf)
   })
 end
 
+local ahead = {} -- path -> the VM's answer, for a file that is about to be opened
+
+--- Fetches a few files that are probably opened next, so opening one doesn't wait again.
+function M.prefetch(link, paths, fn)
+  local left = #paths
+  for _, path in ipairs(paths) do
+    link:request("read", { path, require("ferry").mount_of(path).root, true }, function(res, _, seq)
+      if res then
+        res.seq = seq
+      end
+      ahead[path] = res
+      left = left - 1
+      if left == 0 then
+        vim.schedule(function()
+          fn(ahead)
+        end)
+      end
+    end)
+  end
+  vim.defer_fn(function()
+    for _, path in ipairs(paths) do
+      if ahead[path] then
+        ahead[path] = nil
+        link:send("untrack", path)
+      end
+    end
+  end, 5000)
+end
+
 --- Loads `path` from the VM into the current buffer. Runs inside BufReadCmd, so it waits.
 function M.open(buf, link, root, path)
   local old = files[buf]
@@ -164,7 +193,11 @@ function M.open(buf, link, root, path)
     link:connect()
     link:wait_up(options().read_ms)
   end
-  local res, err, seq = link:call("read", { path, root, true }, options().read_ms)
+  local res, err, seq = ahead[path], nil, (ahead[path] or {}).seq
+  ahead[path] = nil
+  if not res or link.state ~= "up" then
+    res, err, seq = link:call("read", { path, root, true }, options().read_ms)
+  end
   if not res then
     -- Leave no empty buffer that could be saved over the real file.
     if old then
@@ -218,6 +251,26 @@ function M.open(buf, link, root, path)
     unsaved.restore(buf, s, found)
   end
   return res.data and "read" or "new"
+end
+
+--- Shows a file of the VM to read only, for files outside the opened repo.
+function M.show(buf, link, path)
+  local res, err = link:call("read", { path }, options().read_ms)
+  local bo = vim.bo[buf]
+  bo.swapfile = false
+  bo.modifiable = true
+  bo.buftype = "nowrite" -- before the filetype, or Neovim starts a server here for it
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, {})
+  if not res or not res.data then
+    warn(("could not open %s: %s"):format(path, err or "not a file"))
+  else
+    vim.api.nvim_buf_call(buf, function()
+      fill(res.data)
+    end)
+    bo.filetype = vim.filetype.match({ filename = path, buf = buf }) or ""
+  end
+  bo.modified = false
+  bo.modifiable = false
 end
 
 -- Saving --------------------------------------------------------------------------------------
@@ -462,6 +515,9 @@ end
 
 --- The VM says `path` now has the text with hash `h` ("" = deleted).
 function M.changed(link, path, h, data, seq)
+  if ahead[path] and (seq or 0) > (ahead[path].seq or 0) then
+    ahead[path] = nil
+  end
   local buf, s = find(link, path)
   if s and seq and seq < (s.seq or 0) then
     return -- from before the text we have was read or saved, and told only now

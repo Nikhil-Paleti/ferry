@@ -7,6 +7,7 @@ local M = {}
 
 local real = {} -- the functions as they were
 M.real = real
+local primed = {} -- path -> text or false, for the next few seconds
 local caches = {} -- link -> { dir -> { name -> { kind, target kind, size, mtime, mode, nsec } } }
 
 local function cache(link)
@@ -202,7 +203,7 @@ end
 --- about it can come later than the next question.
 function M.forget(m, path)
   local c = cache(m.link)
-  c[vim.fs.dirname(path)], c[path] = nil, nil
+  c[vim.fs.dirname(path)], c[path], primed[path] = nil, nil, nil
   for dir in pairs(c) do
     if vim.startswith(dir, path .. "/") then
       c[dir] = nil
@@ -221,7 +222,47 @@ end
 --- A local copy of a file on the VM, for code that wants to read it with io or uv.
 local copies = {} -- path -> { stamp, tmp }
 
+--- Has the text of `paths` at hand for a few seconds, in one round trip instead of one each, then
+--- calls `fn`. With `open`, opening one of them doesn't take another.
+function M.prime(link, paths, open, fn)
+  local function ready(got)
+    for path, data in pairs(got) do
+      primed[path] = data
+    end
+    fn()
+    vim.defer_fn(function()
+      for path in pairs(got) do
+        primed[path] = nil
+      end
+    end, 3000)
+  end
+  if open then
+    require("ferry.file").prefetch(link, paths, function(ahead)
+      local got = {}
+      for _, path in ipairs(paths) do
+        local res = ahead[path]
+        got[path] = res and res.data or false
+        if res and res.dirs then
+          link:emit("listing", res.dirs)
+        end
+      end
+      ready(got)
+    end)
+  else
+    link:request("readmany", { paths, 8388608 }, function(got)
+      vim.schedule(function()
+        ready(got or {})
+      end)
+    end)
+  end
+end
+
 function M.fetch(m, path)
+  if primed[path] == false then
+    return missing(path)
+  elseif primed[path] then
+    return disk.temp(primed[path])
+  end
   local e = info(m, path)
   if not e or e[2] ~= "file" then
     return missing(path)

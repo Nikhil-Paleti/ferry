@@ -46,8 +46,10 @@ local function hook(link)
     end
     file.resume(link)
     require("ferry.proc").learn(link)
+    require("ferry.lsp").restart(link)
   end)
   link:listen("down", function(reason, was_up, fatal)
+    require("ferry.lsp").lost(link)
     require("ferry.proc").lost(link)
     if was_up then
       link.was_down = true
@@ -65,6 +67,7 @@ function M.tools()
     M.has_tools = true
     require("ferry.fs").install()
     vim.uv.spawn = require("ferry.proc").spawn
+    require("ferry.lsp").install()
   end
 end
 
