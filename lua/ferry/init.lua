@@ -36,8 +36,8 @@ local function hook(link)
   end
   hooked[link] = true
   local file = require("ferry.file")
-  link:listen("changed", function(...)
-    file.changed(link, ...)
+  link:listen("changed", function(path, h, data)
+    file.changed(link, path, h, data, link.now)
   end)
   link:listen("up", function()
     if link.was_down then

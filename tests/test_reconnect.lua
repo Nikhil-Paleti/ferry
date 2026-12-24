@@ -155,6 +155,42 @@ T.test("a save stuck in an old connection can't undo a newer one", function()
   T.eq(vim.bo[b].modified, false)
 end)
 
+T.test("a report from before a file was read or saved says nothing about it", function()
+  local p, link = T.put("report.txt", "one\n"), T.link()
+  T.edit(p)
+  local receive = link.receive
+  local held
+  link.receive = function(self, msg)
+    if msg[2] == "changed" then
+      held = msg
+    elseif held and type(msg[3]) == "table" and msg[3].hash then
+      -- Report and answer come out of the network together.
+      receive(self, held)
+      held = nil
+      receive(self, msg)
+    else
+      receive(self, msg)
+    end
+  end
+  T.put(p, "two\n")
+  T.ok(T.wait(function() return held end))
+  T.put(p, "three\n")
+  T.sleep(200)
+  held[4], held[5] = vim.fn.sha256(vim.base64.encode("two\n")), "two\n"
+  vim.cmd("bwipeout!")
+  local b = T.edit(p)
+  T.set(b, 0, 1, { "mine" })
+  vim.cmd("write")
+  T.ok(T.saved(b))
+  T.sleep(50)
+  link.receive = receive
+  T.eq(vim.api.nvim_buf_get_lines(b, 0, -1, false), { "mine" })
+  T.set(b, 0, 1, { "mine again" })
+  vim.cmd("write")
+  T.ok(T.saved(b))
+  T.eq(T.get(p), "mine again\n")
+end)
+
 -- These two write big files. The system can stop us for a moment while it works on those, so they
 -- come after the test that measures pauses.
 T.test("a save that lands twice is no conflict", function()

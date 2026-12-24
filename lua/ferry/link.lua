@@ -80,7 +80,11 @@ end
 -- Fast context: no editor calls here.
 function Link:receive(msg)
   self.heard = uv.now()
+  self.seq = (self.seq or 0) + 1 -- says which of two answers or reports is the newer one
   local id, kind = msg[1], msg[2]
+  if type(msg[3]) == "table" then
+    msg[3].seq = self.seq
+  end
   if id ~= 0 then
     local cb = self.waiting[id]
     self.waiting[id] = nil
@@ -99,8 +103,11 @@ function Link:receive(msg)
   elseif self.fast and self.fast[kind] then
     self.fast[kind](unpack(msg, 3, table.maxn(msg)))
   else
+    local seq = self.seq
     vim.schedule(function()
+      self.now = seq -- the one being told
       self:emit(kind, unpack(msg, 3, table.maxn(msg)))
+      self.now = nil
     end)
   end
 end
@@ -176,6 +183,7 @@ function Link:connect()
       stderr:close()
     end
   end)
+  local feed = self:reader(gen)
   stdout:read_start(function(err, chunk)
     if err or not chunk then
       stdout:read_stop()
@@ -188,9 +196,8 @@ function Link:connect()
       end)
       return
     end
-    self.feed(err, chunk)
+    feed(err, chunk)
   end)
-  self.feed = self:reader(gen)
   self:heartbeat()
 end
 
