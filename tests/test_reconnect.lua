@@ -7,12 +7,40 @@ T.mount()
 -- back. Whatever the moment, the VM has the whole old text or the whole new one, never a mix, the
 -- buffer never counts as saved too early, and the save completes by itself afterwards.
 local function cut_everywhere(way, upto, step)
-  local p = T.put("cut.txt", "start\n")
+  -- What was asked and answered, for the message when it fails.
+  local log, names, link = {}, {}, T.link()
+  local function name(h)
+    return names[h] or tostring(h):sub(1, 6)
+  end
+  local request = link.request
+  link.request = function(self, op, args, cb)
+    if op ~= "save" then
+      return request(self, op, args, cb)
+    end
+    log[#log + 1] = "save " .. args[2]:sub(1, 12) .. " over " .. table.concat(vim.tbl_map(name, args[3]), ",")
+    return request(self, op, args, function(res, err)
+      log[#log + 1] = "answer " .. (err or res.conflict and res.conflict .. " to " .. name(res.now) or name(res.hash))
+      cb(res, err)
+    end)
+  end
+  link:listen("changed", function(_, h)
+    log[#log + 1] = "changed " .. name(h)
+  end)
+  local function what(p, b)
+    local s = require("ferry.file").files[b]
+    return ("\n    log: %s\n    there: %q, may replace: %s"):format(table.concat(log, "; "):sub(-500), tostring(T.get(p)):sub(1, 12),
+      table.concat(vim.tbl_map(name, s.bases or {}), ","))
+  end
+  local function known(text)
+    names[vim.fn.sha256(vim.base64.encode(text))] = text:sub(1, 12):gsub("\n", "")
+    return text
+  end
+  local p = T.put("cut.txt", known("start\n"))
   local b = T.edit(p)
   local before = "start\n"
   local kept_old, had_new = 0, 0
   for n = 0, upto, step do
-    local after = ("round %s %d %s\n"):format(way, n, ("x"):rep(190))
+    local after = known(("round %s %d %s\n"):format(way, n, ("x"):rep(190)))
     T.ok(T.wait(function() return T.link().state == "up" end), "up before cut at " .. n)
     T.set(b, 0, 1, { (after:gsub("\n", "")) })
     T.mode(way .. " " .. n)
@@ -23,10 +51,11 @@ local function cut_everywhere(way, upto, step)
     T.ok(vim.bo[b].modified or now == after, "counts as saved too early at " .. n)
     if now == before then kept_old = kept_old + 1 else had_new = had_new + 1 end
     T.mode(nil)
-    T.ok(T.saved(b), ("not saved after reconnecting (cut at %d)"):format(n))
+    T.ok(T.saved(b), ("not saved after reconnecting (cut at %d)%s"):format(n, vim.bo[b].modified and what(p, b) or ""))
     T.eq(T.get(p), after)
     before = after
   end
+  link.request = request
   T.eq(T.said("NOT saved"), false, "no false conflicts")
   T.eq(T.temps(), {}, "no temp files left")
   return kept_old, had_new
