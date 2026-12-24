@@ -456,6 +456,180 @@ function op.ping()
   return true
 end
 
+-- Programs ------------------------------------------------------------------------------------
+
+local procs = {} -- id -> { handle, stdin, paused }
+
+--- A program by name, by its path here, or by the path it would have under the laptop's home.
+local function find_program(cmd, laptop_home)
+  if not cmd:find("/", 1, true) then
+    return cmd
+  end
+  if uv.fs_access(cmd, "X") then
+    return cmd
+  end
+  if laptop_home and vim.startswith(cmd, laptop_home .. "/") then
+    local there = home .. cmd:sub(#laptop_home + 1)
+    if uv.fs_access(there, "X") then
+      return there
+    end
+  end
+  return vim.fs.basename(cmd)
+end
+
+-- Reading stops while the laptop is behind, so a search with endless results can't fill memory.
+local function relay(id, n, pipe)
+  local function on_data(err, data)
+    if err or not data then
+      if not pipe:is_closing() then
+        pipe:close()
+      end
+      send({ 0, "eof", id, n }, true)
+      return
+    end
+    send({ 0, "out", id, n, data }, true)
+    if #bulk > 200 and not pipe:is_closing() then
+      pipe:read_stop()
+      local t = uv.new_timer()
+      t:start(20, 20, function()
+        if done or pipe:is_closing() then
+          t:close()
+        elseif #bulk < 50 then
+          t:close()
+          pipe:read_start(on_data)
+        end
+      end)
+    end
+  end
+  pipe:read_start(on_data)
+end
+
+--- Puts the laptop's temp files (`o.files`) in a folder here and changes their names in `o` to
+--- match. Returns a function that gives back the ones the program changed, and cleans up.
+local function borrow(o)
+  local dir = vim.fn.tempname()
+  local names = {}
+  for path, file in pairs(o.files) do
+    local at = dir .. path:sub(#o.temp + 1)
+    names[path] = at
+    vim.fn.mkdir(vim.fs.dirname(at), "p", 448)
+    if file then
+      local fd = assert(uv.fs_open(at, "w", file[2]))
+      write_all(fd, file[1])
+      uv.fs_close(fd)
+    end
+  end
+  local function swap(s)
+    local out, at = {}, 1
+    while true do
+      local from, to = s:find(o.temp, at, true)
+      if not from then
+        break
+      end
+      out[#out + 1] = s:sub(at, from - 1) .. dir
+      at = to + 1
+    end
+    out[#out + 1] = s:sub(at)
+    return table.concat(out)
+  end
+  for i, a in ipairs(o.args or {}) do
+    o.args[i] = swap(a)
+  end
+  for k, v in pairs(o.env or {}) do
+    o.env[k] = swap(v)
+  end
+  return function()
+    local changed
+    for path, at in pairs(names) do
+      local data = read_all(at)
+      if data and data ~= (o.files[path] and o.files[path][1] or nil) then
+        changed = changed or {}
+        changed[path] = data
+      end
+    end
+    vim.fn.delete(dir, "rf")
+    return changed
+  end
+end
+
+--- opts: { cmd, args, cwd, env = { K = V }, stdin, stdout, stderr, detached, home, files, temp }
+function op.spawn(id, o)
+  local give_back = o.files and borrow(o)
+  local env
+  if o.env and next(o.env) then
+    env = {}
+    for k, v in pairs(vim.tbl_extend("force", uv.os_environ(), o.env)) do
+      env[#env + 1] = k .. "=" .. v
+    end
+  end
+  local pipes = { o.stdin and uv.new_pipe(false) or nil, o.stdout and uv.new_pipe(false) or nil, o.stderr and uv.new_pipe(false) or nil }
+  local p = {}
+  local handle, err = uv.spawn(find_program(o.cmd, o.home), {
+    args = o.args, cwd = o.cwd, env = env, detached = o.detached, stdio = { pipes[1], pipes[2], pipes[3] },
+  }, function(code, signal)
+    if give_back then
+      vim.schedule(function()
+        send({ 0, "exit", id, code, signal, give_back() }, true)
+      end)
+    else
+      send({ 0, "exit", id, code, signal }, true)
+    end
+    if p.stdin and not p.stdin:is_closing() then
+      p.stdin:close()
+    end
+    p.handle:close()
+    procs[id] = nil
+  end)
+  if not handle then
+    for i = 1, 3 do
+      if pipes[i] then
+        pipes[i]:close()
+      end
+    end
+    send({ 0, "out", id, 2, ("%s: %s\n"):format(o.cmd, err) }, true)
+    send({ 0, "eof", id, 1 }, true)
+    send({ 0, "eof", id, 2 }, true)
+    send({ 0, "exit", id, 127, 0 }, true)
+    return true
+  end
+  p.handle, p.stdin, p.keep = handle, pipes[1], o.detached
+  procs[id] = p
+  for n = 1, 2 do
+    if pipes[n + 1] then
+      relay(id, n, pipes[n + 1])
+    end
+  end
+  return true
+end
+
+function op.write(id, data)
+  local p = procs[id]
+  if p and p.stdin and not p.stdin:is_closing() then
+    p.stdin:write(data)
+  end
+  return true
+end
+
+function op.close(id)
+  local p = procs[id]
+  if p and p.stdin and not p.stdin:is_closing() then
+    p.stdin:shutdown(function()
+      if not p.stdin:is_closing() then
+        p.stdin:close()
+      end
+    end)
+  end
+  return true
+end
+
+function op.kill(id, signal)
+  local p = procs[id]
+  if p then
+    p.handle:kill(signal)
+  end
+  return true
+end
+
 -- Loop ----------------------------------------------------------------------------------------
 
 local heard = uv.now()
@@ -535,6 +709,11 @@ while not done do
   vim.wait(3600000, function()
     return done
   end, 1000)
+end
+for _, p in pairs(procs) do
+  if not p.keep then
+    p.handle:kill("sigterm")
+  end
 end
 if session_file and not superseded() then
   uv.fs_unlink(session_file)
