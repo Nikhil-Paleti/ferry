@@ -35,16 +35,18 @@ local function hook(link)
     return
   end
   hooked[link] = true
+  local file = require("ferry.file")
   link:listen("up", function()
     if link.was_down then
       link.was_down = false
       vim.notify("ferry: connected to " .. link.host .. " again")
     end
+    file.resume(link)
   end)
   link:listen("down", function(reason, was_up, fatal)
     if was_up then
       link.was_down = true
-      vim.notify(("ferry: lost the connection to %s (%s). Trying again."):format(link.host, reason), vim.log.levels.WARN)
+      vim.notify(("ferry: lost the connection to %s (%s). Keep typing; saves go out when it is back."):format(link.host, reason), vim.log.levels.WARN)
     elseif fatal then
       vim.notify(("ferry: can't connect to %s: %s"):format(link.host, reason), vim.log.levels.ERROR)
     end
@@ -79,6 +81,19 @@ function M.mount(host, root)
       vim.api.nvim_exec_autocmds(what == "new" and "BufNewFile" or "BufReadPost", { buffer = ev.buf })
     end
   end })
+  vim.api.nvim_create_autocmd("BufWriteCmd", { group = group, pattern = pat, nested = true, callback = function(ev)
+    file.write(ev.buf, link, ev.match, vim.v.cmdbang == 1)
+  end })
+  vim.api.nvim_create_autocmd("FileWriteCmd", { group = group, pattern = pat, nested = true, callback = function(ev)
+    file.write(ev.buf, link, ev.match, vim.v.cmdbang == 1)
+  end })
+  vim.api.nvim_create_autocmd("FileAppendCmd", { group = group, pattern = pat, callback = function()
+    error("ferry: :w >> doesn't work on the VM's files", 0)
+  end })
+  if not M.ready then
+    M.ready = true
+    file.setup(vim.api.nvim_create_augroup("ferry", {}))
+  end
   return m
 end
 
@@ -159,6 +174,8 @@ function M.command(args)
   local first, second = args[1], args[2]
   if not first then
     return M.pick()
+  elseif first == "diff" and not second then
+    return require("ferry.file").diff()
   end
   local host, path = first:match("^([^/:]+):(.+)$")
   M.open(host or first, path or second or "~")
@@ -170,6 +187,7 @@ function M.complete(lead, line)
   local n = #words - (lead ~= "" and 1 or 0)
   if n <= 1 then
     local list = require("ferry.hosts").list()
+    list[#list + 1] = "diff"
     return vim.tbl_filter(function(h)
       return vim.startswith(h, lead)
     end, list)
