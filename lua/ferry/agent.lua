@@ -266,7 +266,7 @@ function op.save(path, data, bases, force, again)
   end
   if not vim.tbl_contains(bases, now) then
     if not force then
-      return { conflict = old and "changed" or "gone" }
+      return { conflict = old and "changed" or "gone", now = now }
     end
     copy = old and keep_copy(path, old)
   end
