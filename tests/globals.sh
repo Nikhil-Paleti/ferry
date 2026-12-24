@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.." || exit 1
 nvim -u NONE -l - <<'L'
 local known = {}
 for k in pairs(_G) do known[k] = true end
+known.Snacks = true
 local bad = false
 for _, f in ipairs(vim.fn.glob("lua/**/*.lua", false, true)) do
   local fn = assert(loadfile(f))

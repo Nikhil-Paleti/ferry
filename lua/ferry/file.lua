@@ -175,6 +175,11 @@ function M.prefetch(link, paths, fn)
   end, 5000)
 end
 
+--- `path` is opened next, and this is its text.
+function M.ahead(path, res)
+  ahead[path] = res
+end
+
 --- Loads `path` from the VM into the current buffer. Runs inside BufReadCmd, so it waits.
 function M.open(buf, link, root, path)
   local old = files[buf]

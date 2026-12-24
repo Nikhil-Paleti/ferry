@@ -122,17 +122,35 @@ end
 --- `:Ferry host path`: opens a repo, folder or file of the VM. The repo around it becomes editable.
 function M.open(host, path)
   local link = require("ferry.link").get(host)
-  link:connect()
-  local ok, why = link:wait_up(30000)
-  if not ok then
-    error(("ferry: can't connect to %s: %s"):format(host, why or "no answer in time"), 0)
-  end
-  local at, err = link:call("locate", { path })
-  if not at then
-    error(("ferry: %s: %s"):format(path, err or "not found on " .. host), 0)
+  require("ferry.fs").cache(link)
+  local at, err
+  local give_up = vim.uv.now() + 30000
+  repeat
+    err = nil
+    link:connect()
+    link:request("locate", { path, true }, function(res, e)
+      at, err = res, e or "none"
+    end, true)
+    vim.wait(math.max(0, give_up - vim.uv.now()), function()
+      return err
+    end, 5, true)
+    if err == "offline" and not link.fatal then
+      vim.wait(250) -- it may be back in a moment
+    end
+  until err ~= "offline" or link.fatal or vim.uv.now() > give_up
+  if err == nil or err == "offline" then
+    error(("ferry: can't connect to %s: %s"):format(host, link.reason or "no answer in time"), 0)
+  elseif not at then
+    error(("ferry: %s: %s"):format(path, err ~= "none" and err or "not found on " .. host), 0)
   end
   local m = M.mount(host, at.root)
   M.remember(host, at.root)
+  if at.file and at.file.dirs then
+    link:emit("listing", at.file.dirs)
+  end
+  if not at.dir then
+    require("ferry.file").ahead(at.path, at.file)
+  end
   vim.api.nvim_set_current_dir(at.root)
   if not at.dir or at.path ~= at.root then
     vim.cmd.edit(vim.fn.fnameescape(at.path))
@@ -232,8 +250,28 @@ function M.complete(lead, line)
   return out
 end
 
-function M.open_dir(buf)
-  vim.bo[buf].buftype = "nofile"
+--- `:e folder`: the file tree when snacks.nvim is there, otherwise a plain list.
+function M.open_dir(buf, path)
+  vim.bo[buf].buftype, vim.bo[buf].bufhidden, vim.bo[buf].swapfile = "nofile", "wipe", false
+  if _G.Snacks and Snacks.explorer then
+    vim.schedule(function()
+      if vim.api.nvim_buf_is_valid(buf) then
+        vim.api.nvim_buf_delete(buf, { force = true })
+      end
+      Snacks.explorer.open({ cwd = path })
+    end)
+    return
+  end
+  local names = {}
+  for name, kind in vim.fs.dir(path) do
+    names[#names + 1] = kind == "directory" and name .. "/" or name
+  end
+  vim.bo[buf].modifiable = true
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, names)
+  vim.bo[buf].modified, vim.bo[buf].modifiable = false, false
+  vim.keymap.set("n", "<CR>", function()
+    vim.cmd.edit(vim.fn.fnameescape(vim.fs.joinpath(path, (vim.api.nvim_get_current_line():gsub("/$", "")))))
+  end, { buffer = buf, desc = "Open" })
 end
 
 return M

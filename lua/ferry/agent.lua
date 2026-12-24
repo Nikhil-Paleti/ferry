@@ -452,8 +452,9 @@ function op.untrack(path)
   return true
 end
 
---- Where a path given to :Ferry leads: absolute, and the repo it is in.
-function op.locate(path)
+--- Where a path given to :Ferry leads: absolute, and the repo it is in. With `read`, a file's text
+--- comes along.
+function op.locate(path, read)
   path = path:gsub("^~", home)
   if path:sub(1, 1) ~= "/" then
     path = home .. "/" .. path
@@ -464,7 +465,8 @@ function op.locate(path)
   end
   local is_dir = (uv.fs_stat(path) or {}).type == "directory"
   local root = vim.fs.root(is_dir and path .. "/x" or path, { ".jj", ".git" })
-  return { path = path, dir = is_dir, root = root or (is_dir and path or vim.fs.dirname(path)) }
+  root = root or (is_dir and path or vim.fs.dirname(path))
+  return { path = path, dir = is_dir, root = root, file = read and op.read(is_dir and path .. "/." or path, root, not is_dir) or nil }
 end
 
 function op.ping()

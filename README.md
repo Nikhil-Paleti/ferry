@@ -11,4 +11,5 @@ network; reading, saving and tools run on the other machine.
 - `:Ferry host path` opens a repo, folder or file
 - `:Ferry diff` compares your text with the file on the other machine
 
-Needs Neovim 0.13 on both sides, and ssh with keys. Tests: `sh tests/par.sh`
+Needs Neovim 0.13 on both sides, and ssh with keys (or a shared connection that is already open).
+Tests: `sh tests/par.sh`

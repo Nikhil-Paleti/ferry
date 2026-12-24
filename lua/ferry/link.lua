@@ -40,8 +40,13 @@ FERRY_AGENT
   return "exec sh -c " .. quote(script)
 end
 
-function M.ssh_args(host, extra)
-  local args = { "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ConnectTimeout=15" }
+--- A connection of our own, so a stall in another one can't hold it up. With `shared`, one that
+--- your ssh config keeps open is used instead.
+function M.ssh_args(host, extra, shared)
+  local args = { "-o", "Compression=yes", "-o", "ControlMaster=no", "-o", "ConnectTimeout=15" }
+  if not shared then
+    vim.list_extend(args, { "-o", "ControlPath=none" })
+  end
   vim.list_extend(args, extra or {})
   args[#args + 1] = host
   return args
@@ -152,7 +157,7 @@ function Link:connect()
   local config = require("ferry.config").options
   local stdin, stdout, stderr = uv.new_pipe(false), uv.new_pipe(false), uv.new_pipe(false)
   local errs = {}
-  local args = M.ssh_args(self.host, { "-T", "-o", "BatchMode=yes" })
+  local args = M.ssh_args(self.host, { "-T", "-o", "BatchMode=yes" }, self.shared)
   args[#args + 1] = remote_command(session, gen)
   local proc, perr
   proc, perr = M.spawn(config.ssh, { args = args, stdio = { stdin, stdout, stderr }, cwd = uv.os_homedir(), hide = true }, function(code)
@@ -163,6 +168,12 @@ function Link:connect()
       t:start(20, 0, function()
         t:close()
         local text = table.concat(errs)
+        if not self.shared and text:find("Permission denied", 1, true) then
+          -- It wants a password or a second factor. You may have a connection open already.
+          self.shared = true
+          self:drop(vim.trim(text), gen)
+          return
+        end
         self.fatal = code == 127 or text:find("Permission denied", 1, true) ~= nil or text:find("Could not resolve", 1, true) ~= nil
         self:drop(text ~= "" and vim.trim(text) or ("ssh ended with code " .. code), gen)
       end)
@@ -285,8 +296,9 @@ function Link:heartbeat()
 end
 
 --- Sends a request; cb(reply, err) runs in a fast callback. err is "offline" without a connection.
-function Link:request(name, args, cb)
-  if self.state ~= "up" then
+--- An `early` one may go out while still connecting, so its answer comes with the first bytes.
+function Link:request(name, args, cb, early)
+  if self.state ~= "up" and not (early and self.state == "connecting") then
     return cb(nil, "offline")
   end
   local id = self.next_id
