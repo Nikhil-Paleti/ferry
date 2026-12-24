@@ -3,6 +3,7 @@
 -- { 0, "event", ... } goes to the laptop unasked.
 local uv = vim.uv
 local home = uv.os_homedir()
+local state_dir = (vim.env.XDG_STATE_HOME or (home .. "/.local/state")) .. "/ferry"
 local op = {} -- op[name](args...) returns the reply, or (nil, error)
 local done = false
 
@@ -65,6 +66,220 @@ local function read_all(path)
   end
   uv.fs_close(fd)
   return table.concat(parts), nil, st
+end
+
+local function write_all(fd, data)
+  local at = 0
+  while at < #data do
+    local n, err = uv.fs_write(fd, at == 0 and data or data:sub(at + 1), at)
+    if not n then
+      return nil, err
+    end
+    at = at + n
+  end
+  return uv.fs_fsync(fd)
+end
+
+local function same_file(a, b)
+  return a and b and a.ino == b.ino and a.size == b.size and a.mtime.sec == b.mtime.sec and a.mtime.nsec == b.mtime.nsec
+end
+
+-- The file a symlink ends at, also when that file doesn't exist yet.
+local function resolve(path)
+  local real = uv.fs_realpath(path)
+  if real then
+    return real
+  end
+  local link = uv.fs_readlink(path)
+  if link then
+    return vim.fs.normalize(link:sub(1, 1) == "/" and link or vim.fs.joinpath(vim.fs.dirname(path), link))
+  end
+  return path
+end
+
+-- A half-written temp file must not be seen by jj, git or a file watcher, so it goes inside the
+-- repo's own .jj or .git folder when that is on the same disk.
+local function temp_dir(path)
+  local dir = vim.fs.dirname(path)
+  local dev = (uv.fs_stat(dir) or {}).dev
+  for _, name in ipairs({ ".jj", ".git" }) do
+    local found = vim.fs.find(name, { path = dir, upward = true, type = "directory", limit = 1 })[1]
+    local st = found and uv.fs_stat(found)
+    if st and st.dev == dev and uv.fs_access(found, "W") then
+      return found
+    end
+  end
+  return dir
+end
+
+local seq = 0
+local function temp_name(dir)
+  seq = seq + 1
+  return ("%s/.ferry-%d-%d"):format(dir, uv.os_getpid(), seq)
+end
+
+--- Keeps a copy of text that is about to be replaced on purpose.
+local function keep_copy(path, data)
+  local dir = state_dir .. "/replaced"
+  vim.fn.mkdir(dir, "p", 448)
+  local copy = ("%s/%s.%s-%d"):format(dir, vim.fs.basename(path), os.date("%Y%m%d-%H%M%S"), uv.hrtime() % 1000000)
+  local fd = uv.fs_open(copy, "w", 384)
+  if fd then
+    write_all(fd, data)
+    uv.fs_close(fd)
+    return copy
+  end
+end
+
+-- For a file that can't be swapped (hard links, a folder we can't write to): the whole new text is
+-- here already, the old text goes back if the disk refuses the new one, and a copy of it stays
+-- until the write is done, in case the VM dies half way.
+local function write_in_place(path, data, old)
+  local copy = keep_copy(path, old)
+  local fd, err = uv.fs_open(path, "r+", 0)
+  if not fd then
+    if copy then
+      uv.fs_unlink(copy)
+    end
+    return nil, err
+  end
+  local ok
+  ok, err = write_all(fd, data)
+  if ok then
+    ok, err = uv.fs_ftruncate(fd, #data)
+  end
+  if not ok then
+    write_all(fd, old)
+    uv.fs_ftruncate(fd, #old)
+  end
+  uv.fs_close(fd)
+  if ok and copy then
+    uv.fs_unlink(copy)
+  end
+  return ok, err
+end
+
+local umask
+local function new_mode()
+  umask = umask or tonumber(vim.trim(vim.fn.system("umask")), 8) or 18
+  return bit.band(438, bit.bnot(umask))
+end
+
+local function swap_in(path, data, st)
+  local dirs = { temp_dir(path), vim.fs.dirname(path) }
+  local err
+  for i, dir in ipairs(dirs) do
+    if i == 1 or dir ~= dirs[1] then
+      local tmp = temp_name(dir)
+      local fd
+      fd, err = uv.fs_open(tmp, "wx", 384)
+      if fd then
+        local ok
+        ok, err = write_all(fd, data)
+        if ok and st then
+          -- Owner, access lists and attributes, where cp can; the mode always.
+          pcall(function()
+            vim.system({ "cp", "--attributes-only", "--preserve=ownership,xattr,context", path, tmp }, { stderr = false }):wait(2000)
+          end)
+          ok, err = uv.fs_fchmod(fd, st.mode % 4096)
+        elseif ok then
+          ok, err = uv.fs_fchmod(fd, new_mode())
+        end
+        if ok and st then
+          local new = uv.fs_fstat(fd)
+          if new.uid ~= st.uid or new.gid ~= st.gid then
+            ok, err = nil, "owner"
+          end
+        end
+        uv.fs_close(fd)
+        if ok then
+          -- Last look: a jj or git operation may have run since we read the file.
+          local now = uv.fs_stat(path)
+          if (st and not same_file(st, now)) or (not st and now) then
+            uv.fs_unlink(tmp)
+            return nil, "changed"
+          end
+          ok, err = uv.fs_rename(tmp, path)
+          if ok then
+            local dfd = uv.fs_open(vim.fs.dirname(path), "r", 0)
+            if dfd then
+              uv.fs_fsync(dfd)
+              uv.fs_close(dfd)
+            end
+            return true
+          end
+        end
+        uv.fs_unlink(tmp)
+      end
+    end
+  end
+  return nil, err
+end
+
+-- Each reconnect starts a new agent. A save that was stuck in the old connection can still arrive
+-- after newer ones, so an agent stops writing once a later one has announced itself.
+local session, generation = vim.env.FERRY_SESSION, tonumber(vim.env.FERRY_GENERATION)
+local session_file = session and ("%s/session-%s"):format(state_dir, session)
+local function superseded()
+  if not session_file then
+    return false
+  end
+  local now = read_all(session_file)
+  return now ~= nil and (tonumber(now) or 0) > generation
+end
+if session_file then
+  vim.fn.mkdir(state_dir, "p", 448)
+  if not superseded() then
+    local fd = uv.fs_open(session_file, "w", 384)
+    if fd then
+      write_all(fd, tostring(generation))
+      uv.fs_close(fd)
+    end
+  end
+end
+
+--- Saves `data` only if the file still has a text the laptop knows (`bases`: hashes, "" = no file).
+--- Old text stays whole until the new text is on disk.
+function op.save(path, data, bases, force)
+  if superseded() then
+    return nil, "a newer connection took over"
+  end
+  local real = resolve(path)
+  local old, rerr, st = read_all(real)
+  if not old and uv.fs_stat(real) then
+    return nil, rerr
+  end
+  local want, now = hash(data), old and hash(old) or ""
+  local copy
+  if now == want then
+    -- Already there: the reply to an earlier try got lost.
+    return { hash = want, size = #data }
+  end
+  if not vim.tbl_contains(bases, now) then
+    if not force then
+      return { conflict = old and "changed" or "gone" }
+    end
+    copy = old and keep_copy(path, old)
+  end
+  if old and not uv.fs_access(real, "W") then
+    return nil, "EACCES: read-only on the VM"
+  end
+  local ok, err
+  if st and st.nlink > 1 then
+    ok, err = write_in_place(real, data, old)
+  else
+    ok, err = swap_in(real, data, st)
+    if not ok and err ~= "changed" and old then
+      ok, err = write_in_place(real, data, old)
+    end
+  end
+  if not ok then
+    if err == "changed" then
+      return { conflict = "changed" }
+    end
+    return nil, err
+  end
+  return { hash = want, size = #data, copy = copy }
 end
 
 -- Folders -------------------------------------------------------------------------------------
@@ -237,7 +452,7 @@ end)
 -- A way out when the laptop is gone.
 local tick = uv.new_timer()
 tick:start(3000, 3000, vim.schedule_wrap(function()
-  if uv.now() - heard > 90000 then
+  if uv.now() - heard > 90000 or superseded() then
     done = true
   end
 end))
@@ -248,5 +463,8 @@ while not done do
   vim.wait(3600000, function()
     return done
   end, 1000)
+end
+if session_file and not superseded() then
+  uv.fs_unlink(session_file)
 end
 os.exit(0)
