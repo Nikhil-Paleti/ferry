@@ -162,6 +162,42 @@ T.test("a new file must not replace one made meanwhile", function()
   T.eq(T.get(p), "theirs\n")
 end)
 
+T.test("a file that changes in the very last moment of a save is not overwritten", function()
+  -- An nvim for the "VM" that puts `path.race` in place right after ferry's last look at `path`.
+  local bin, nvim = T.dir .. "/bin", vim.fn.exepath("nvim")
+  T.put(bin .. "/race.lua", [[
+    local stat = vim.uv.fs_stat
+    vim.uv.fs_stat = function(path, ...)
+      local st = stat(path, ...)
+      if type(path) == "string" and stat(path .. ".race") then
+        vim.uv.fs_rename(path .. ".race", path)
+      end
+      return st
+    end]])
+  T.put(bin .. "/nvim", ('#!/bin/sh\nexec "%s" --cmd "luafile %s/race.lua" "$@"\n'):format(nvim, bin))
+  vim.uv.fs_chmod(bin .. "/nvim", 493)
+  local path = vim.env.PATH
+  vim.env.PATH = bin .. ":" .. path
+  T.link():drop("test")
+  T.ok(T.link():wait_up(8000))
+  vim.env.PATH = path
+  local p = T.put("race.txt", "one\n")
+  local b = T.edit(p)
+  T.set(b, 0, 1, { "mine" })
+  T.put("race.txt.race", "theirs\n")
+  vim.cmd("write")
+  T.ok(T.wait(function() return T.said("NOT saved") end))
+  T.eq(T.get(p), "theirs\n")
+  T.eq(vim.bo[b].modified, true)
+  T.set(T.edit(T.root .. "/race2.txt"), 0, 1, { "mine" })
+  T.put("race2.txt.race", "theirs\n")
+  vim.cmd("write")
+  T.ok(T.wait(function() return #T.notes > 0 and T.notes[#T.notes]:find("race2.txt is NOT saved", 1, true) end))
+  T.eq(T.get(T.root .. "/race2.txt"), "theirs\n")
+  T.eq(T.temps(), {})
+  T.link():drop("test")
+end)
+
 T.test("a new file is created with normal permissions", function()
   local p = T.root .. "/fresh.txt"
   local b = T.edit(p)

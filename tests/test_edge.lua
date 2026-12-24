@@ -73,6 +73,34 @@ T.test("w! right after a w that is refused goes through", function()
   T.eq(T.get(p), "mine\n")
 end)
 
+T.test("a hard-linked file that changes while it is being saved is not overwritten", function()
+  local old = (("o"):rep(999) .. "\n"):rep(20000)
+  local p = T.put("hard.txt", old)
+  vim.uv.fs_link(p, T.root .. "/hard2.txt")
+  local b = T.edit(p)
+  T.set(b, 0, 1, { "mine" })
+  local dir = vim.env.XDG_STATE_HOME .. "/ferry/replaced"
+  vim.cmd("write")
+  -- The old text is copied first. That takes a moment, and just then the file changes.
+  T.ok(T.wait(function() return #vim.fn.glob(dir .. "/hard.txt.*", true, true) > 0 end, 10000), "copy seen")
+  T.put("hard.txt", "theirs\n")
+  T.ok(T.wait(function() return not files[b].saving end, 10000))
+  T.eq(T.get(p), "theirs\n")
+  T.eq(vim.bo[b].modified, true)
+end)
+
+T.test("a read that returns a part at a time still saves all of it", function()
+  local p = T.put("parts.txt", "one\n")
+  local b = T.edit(p)
+  T.set(b, 0, 1, { ("long line "):rep(5000) })
+  local read = vim.uv.fs_read
+  vim.uv.fs_read = function(fd, n, ...) return read(fd, math.min(n, 1000), ...) end
+  local ok = pcall(vim.cmd, "write")
+  vim.uv.fs_read = read
+  T.ok(ok and T.saved(b))
+  T.eq(T.get(p), ("long line "):rep(5000) .. "\n")
+end)
+
 -- FERRY_SMALL is a folder on a tiny disk, when the machine can make one.
 local small = vim.env.FERRY_SMALL
 if small and small ~= "" then
