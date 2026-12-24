@@ -155,7 +155,10 @@ local ahead = {} -- path -> the VM's answer, for a file that is about to be open
 function M.prefetch(link, paths, fn)
   local left = #paths
   for _, path in ipairs(paths) do
-    link:request("read", { path, require("ferry").mount_of(path).root, true }, function(res)
+    link:request("read", { path, require("ferry").mount_of(path).root, true }, function(res, _, seq)
+      if res then
+        res.seq = seq
+      end
       ahead[path] = res
       left = left - 1
       if left == 0 then
@@ -190,10 +193,10 @@ function M.open(buf, link, root, path)
     link:connect()
     link:wait_up(options().read_ms)
   end
-  local res, err = ahead[path], nil
+  local res, err, seq = ahead[path], nil, (ahead[path] or {}).seq
   ahead[path] = nil
   if not res or link.state ~= "up" then
-    res, err = link:call("read", { path, root, true }, options().read_ms)
+    res, err, seq = link:call("read", { path, root, true }, options().read_ms)
   end
   if not res then
     -- Leave no empty buffer that could be saved over the real file.
@@ -239,7 +242,7 @@ function M.open(buf, link, root, path)
     warn(("could not show %s: %s"):format(path, ferr))
     return false
   end
-  s.bases, s.seq = { res.hash }, res.seq
+  s.bases, s.seq = { res.hash }, seq
   bo.readonly = res.ro == true
   attach(buf)
   unsaved.undo(buf, s, "r")
@@ -275,14 +278,14 @@ end
 local function send_save(buf, s)
   local job = s.saving
   job.offline = nil
-  s.link:request("save", { s.path, job.data, s.bases, job.force or nil }, function(res, err)
+  s.link:request("save", { s.path, job.data, s.bases, job.force or nil }, function(res, err, seq)
     if s.saving ~= job then
       return
     end
     if err == "offline" then
       job.offline = true
     else
-      job.done, job.res, job.err = true, res, err
+      job.done, job.res, job.err, job.seq = true, res, err, seq
     end
     vim.schedule(function()
       M.settle(buf, s)
@@ -366,7 +369,7 @@ function M.settle(buf, s)
       short(s.path), s.conflict == "gone" and "deleted" or "changed"))
     return
   end
-  s.bases, s.conflict, s.under, s.seq = { job.res.hash }, nil, nil, job.res.seq
+  s.bases, s.conflict, s.under, s.seq = { job.res.hash }, nil, nil, job.seq
   require("ferry.fs").forget(s, s.path)
   if job.res.copy then
     warn("the VM's text you replaced is kept there in " .. job.res.copy)
@@ -537,12 +540,12 @@ function M.changed(link, path, h, data, seq)
   elseif data and data ~= vim.NIL then
     reload(buf, s, data, h)
   else
-    link:request("read", { path }, function(res)
+    link:request("read", { path }, function(res, _, n)
       if res and res.data then
         vim.schedule(function()
           if files[buf] == s and not vim.bo[buf].modified and not s.saving then
             reload(buf, s, res.data, res.hash)
-            s.seq = res.seq
+            s.seq = n
           end
         end)
       end
