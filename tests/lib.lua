@@ -2,7 +2,7 @@ local uv = vim.uv
 local T = { failed = 0, passed = 0 }
 local tests = vim.env.FERRY_TESTS
 vim.opt.rtp:prepend(vim.fs.dirname(tests))
-T.dir = uv.fs_realpath(vim.fs.dirname(vim.fn.tempname())) .. "/vm"
+T.dir = uv.fs_realpath(vim.fs.dirname(vim.env.XDG_STATE_HOME)) .. "/vm" -- run.sh makes this folder and removes it
 vim.fn.mkdir(T.dir .. "/repo/.git", "p")
 T.root = T.dir .. "/repo"
 T.control = T.dir .. "/control"

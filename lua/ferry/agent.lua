@@ -142,7 +142,7 @@ end
 -- For a file that can't be swapped (hard links, a folder we can't write to): the whole new text is
 -- here already, the old text goes back if the disk refuses the new one, and a copy of it stays
 -- until the write is done, in case the VM dies half way.
-local function write_in_place(path, data, old)
+local function write_in_place(path, data, old, st)
   local copy = keep_copy(path, old)
   local fd, err = uv.fs_open(path, "r+", 0)
   if not fd then
@@ -152,6 +152,13 @@ local function write_in_place(path, data, old)
     return nil, err
   end
   local ok
+  if not same_file(st, uv.fs_stat(path)) then
+    uv.fs_close(fd)
+    if copy then
+      uv.fs_unlink(copy)
+    end
+    return nil, "changed" -- the last look, as in swap_in
+  end
   ok, err = write_all(fd, data)
   if ok then
     ok, err = uv.fs_ftruncate(fd, #data)
@@ -326,11 +333,11 @@ function op.save(path, data, bases, force, again)
   end
   local ok, err
   if st and st.nlink > 1 then
-    ok, err = write_in_place(real, data, old)
+    ok, err = write_in_place(real, data, old, st)
   else
     ok, err = swap_in(real, data, st)
     if not ok and err ~= "changed" and old then
-      ok, err = write_in_place(real, data, old)
+      ok, err = write_in_place(real, data, old, st)
     end
   end
   if not ok then
