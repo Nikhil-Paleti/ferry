@@ -66,4 +66,12 @@ T.test("a request fails at once when the connection breaks", function()
   T.eq(link:call("ping", {}), true)
   link:close()
 end)
+T.test("a machine that asks for more than a key: uses the connection you have open", function()
+  vim.env.FERRY_ASKS = "1"
+  local link = fresh()
+  T.ok(link:wait_up(8000), link.reason)
+  T.eq(link:call("ping", {}), true)
+  vim.env.FERRY_ASKS = nil
+  link:close()
+end)
 T.finish()

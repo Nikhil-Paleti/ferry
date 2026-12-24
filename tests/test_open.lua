@@ -19,6 +19,29 @@ T.test("host:path works too, and a missing path is an error", function()
   T.ok(not pcall(ferry.command, { "vm", T.root .. "/nope/x" }))
 end)
 
+T.test("a machine that can't be reached is an error, not a freeze", function()
+  T.mode("refuse")
+  local link = require("ferry.link").get("gone")
+  T.sleep(10)
+  local t = vim.uv.now()
+  link:listen("down", function() T.mode(nil) link.fatal = true end)
+  local ok, err = pcall(ferry.command, { "gone", T.root })
+  T.ok(not ok and err:find("Connection refused"), err)
+  T.ok(vim.uv.now() - t < 3000)
+end)
+
+T.test("the first file comes with the connection", function()
+  local link = require("ferry.link").get("fresh")
+  local p = T.put(T.dir .. "/other/first.txt", "first\n")
+  local asked = {}
+  local request = link.request
+  link.request = function(self, name, ...) asked[#asked + 1] = name return request(self, name, ...) end
+  ferry.command({ "fresh", p })
+  T.eq(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "first" })
+  T.eq(asked[1], "locate")
+  T.ok(not vim.tbl_contains(asked, "read"), vim.inspect(asked))
+end)
+
 T.test("a repo that also exists here is refused", function()
   local o = require("ferry.config").options
   o.same_machine = false
@@ -35,6 +58,15 @@ T.test("a file that can't be read isn't shown as empty", function()
   T.eq(vim.bo.modifiable, false)
   T.ok(T.said("could not open"))
   T.mode(nil)
+end)
+
+T.test("a folder opens as a list", function()
+  T.put("dir/in/x", "")
+  local p = T.put("dir/file", "text\n")
+  vim.cmd("edit " .. T.root .. "/dir")
+  T.eq(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "file", "in/" })
+  vim.cmd("normal \r")
+  T.eq(vim.api.nvim_buf_get_name(0), p)
 end)
 
 T.test("reads machine names from an ssh config", function()

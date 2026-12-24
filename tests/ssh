@@ -1,4 +1,7 @@
 #!/bin/sh
 # Stands in for ssh: runs the command here, through a relay that can cut or stall the connection.
+case "$FERRY_ASKS $*" in
+  1*ControlPath=none*) echo 'vm: Permission denied (publickey,password).' >&2; exit 255 ;;
+esac
 for cmd; do :; done
 exec nvim -u NONE -i NONE -n -l "$FERRY_TESTS/relay.lua" "$cmd"
