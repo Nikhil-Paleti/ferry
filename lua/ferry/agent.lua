@@ -248,7 +248,7 @@ end
 
 --- Saves `data` only if the file still has a text the laptop knows (`bases`: hashes, "" = no file).
 --- Old text stays whole until the new text is on disk.
-function op.save(path, data, bases, force)
+function op.save(path, data, bases, force, again)
   if superseded() then
     return nil, "a newer connection took over"
   end
@@ -284,7 +284,12 @@ function op.save(path, data, bases, force)
   end
   if not ok then
     if err == "changed" then
-      return { conflict = "changed" }
+      -- Look at what is there now. After a lost connection it can be this same save, by the process
+      -- before this one.
+      if again == 3 then
+        return { conflict = "changed" }
+      end
+      return op.save(path, data, bases, force, (again or 0) + 1)
     end
     return nil, err
   end
