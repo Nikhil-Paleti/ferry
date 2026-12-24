@@ -87,15 +87,12 @@ function Link:receive(msg)
   self.heard = uv.now()
   self.seq = (self.seq or 0) + 1 -- says which of two answers or reports is the newer one
   local id, kind = msg[1], msg[2]
-  if type(msg[3]) == "table" then
-    msg[3].seq = self.seq
-  end
   if id ~= 0 then
     local cb = self.waiting[id]
     self.waiting[id] = nil
     if cb then
       if kind == "ok" then
-        cb(msg[3], nil)
+        cb(msg[3], nil, self.seq)
       else
         cb(nil, msg[3] or "failed")
       end
@@ -334,9 +331,9 @@ function Link:call(name, args, timeout)
   if vim.in_fast_event() then
     return nil, "ferry can't wait for the VM here"
   end
-  local done, res, err
-  local id = self:request(name, args, function(r, e)
-    done, res, err = true, r, e
+  local done, res, err, seq
+  local id = self:request(name, args, function(r, e, n)
+    done, res, err, seq = true, r, e, n
   end)
   if not done then
     local ok, why = vim.wait(timeout or 15000, function()
@@ -347,7 +344,7 @@ function Link:call(name, args, timeout)
       return nil, why == -2 and "interrupted" or "no answer in time"
     end
   end
-  return res, err
+  return res, err, seq
 end
 
 --- Waits until the link is up.

@@ -123,13 +123,13 @@ end
 function M.open(host, path)
   local link = require("ferry.link").get(host)
   require("ferry.fs").cache(link)
-  local at, err
+  local at, err, seq
   local give_up = vim.uv.now() + 30000
   repeat
     err = nil
     link:connect()
-    link:request("locate", { path, true }, function(res, e)
-      at, err = res, e or "none"
+    link:request("locate", { path, true }, function(res, e, n)
+      at, err, seq = res, e or "none", n
     end, true)
     vim.wait(math.max(0, give_up - vim.uv.now()), function()
       return err
@@ -149,7 +149,7 @@ function M.open(host, path)
     link:emit("listing", at.file.dirs)
   end
   if not at.dir then
-    at.file.seq = at.seq
+    at.file.seq = seq
     require("ferry.file").ahead(at.path, at.file)
   end
   vim.api.nvim_set_current_dir(at.root)
