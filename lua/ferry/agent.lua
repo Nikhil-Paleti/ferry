@@ -193,10 +193,10 @@ local function swap(a, b)
   return ok and done
 end
 
---- Moves `tmp` to `path`, where the file with `st` was a moment ago (nil: no file). Another program
---- can write there at any moment, also right now. Its text is never lost: a swap gives us the file
---- that was there, and if it isn't the one we know, it goes back.
-local function put_in_place(tmp, path, st)
+--- Moves `tmp` to `path`, where the file with `st` and the text `old` was a moment ago (nil: no
+--- file). Another program can write there at any moment, also right now. Its text is never lost: a
+--- swap gives us the file that was there, and if its text isn't the one we know, it goes back.
+local function put_in_place(tmp, path, st, old)
   local now = uv.fs_stat(path)
   if (st and not same_file(st, now)) or (not st and now) then
     return nil, "changed"
@@ -215,7 +215,7 @@ local function put_in_place(tmp, path, st)
   if not swap(tmp, path) then
     return uv.fs_rename(tmp, path)
   end
-  if same_file(st, uv.fs_stat(tmp)) then
+  if read_all(tmp) == old then
     uv.fs_unlink(tmp)
     return true
   end
@@ -226,7 +226,7 @@ local function put_in_place(tmp, path, st)
   return nil, "changed"
 end
 
-local function swap_in(path, data, st)
+local function swap_in(path, data, st, old)
   local dirs = { temp_dir(path), vim.fs.dirname(path) }
   local err
   for i, dir in ipairs(dirs) do
@@ -254,7 +254,7 @@ local function swap_in(path, data, st)
         end
         uv.fs_close(fd)
         if ok then
-          ok, err = put_in_place(tmp, path, st)
+          ok, err = put_in_place(tmp, path, st, old)
           if err == "changed" then
             uv.fs_unlink(tmp)
             return nil, err
@@ -326,7 +326,7 @@ function op.save(path, data, bases, force, again)
   if st and st.nlink > 1 then
     ok, err = write_in_place(real, data, old, st)
   else
-    ok, err = swap_in(real, data, st)
+    ok, err = swap_in(real, data, st, old)
     if not ok and err ~= "changed" and old then
       ok, err = write_in_place(real, data, old, st)
     end

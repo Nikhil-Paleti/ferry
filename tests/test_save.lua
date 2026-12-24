@@ -163,7 +163,8 @@ T.test("a new file must not replace one made meanwhile", function()
 end)
 
 T.test("a file that changes in the very last moment of a save is not overwritten", function()
-  -- An nvim for the "VM" that puts `path.race` in place right after ferry's last look at `path`.
+  -- An nvim for the "VM" that changes `path` right after ferry's last look at it: puts `path.race`
+  -- in its place, or writes the text of `path.same` into it without a trace in size and time.
   local bin, nvim = T.dir .. "/bin", vim.fn.exepath("nvim")
   T.put(bin .. "/race.lua", [[
     local stat = vim.uv.fs_stat
@@ -171,6 +172,12 @@ T.test("a file that changes in the very last moment of a save is not overwritten
       local st = stat(path, ...)
       if type(path) == "string" and stat(path .. ".race") then
         vim.uv.fs_rename(path .. ".race", path)
+      elseif type(path) == "string" and stat(path .. ".same") then
+        local f = io.open(path, "r+")
+        f:write(io.open(path .. ".same"):read("*a"))
+        f:close()
+        os.remove(path .. ".same")
+        vim.uv.fs_utime(path, st.mtime.sec, st.mtime.sec)
       end
       return st
     end]])
@@ -189,6 +196,13 @@ T.test("a file that changes in the very last moment of a save is not overwritten
   T.ok(T.wait(function() return T.said("NOT saved") end))
   T.eq(T.get(p), "theirs\n")
   T.eq(vim.bo[b].modified, true)
+  p = T.put("race3.txt", "aaaa\n")
+  vim.uv.fs_utime(p, 1000000000, 1000000000)
+  T.set(T.edit(p), 0, 1, { "mine" })
+  T.put("race3.txt.same", "bbbb\n")
+  vim.cmd("write")
+  T.ok(T.wait(function() return T.notes[#T.notes]:find("race3.txt is NOT saved", 1, true) end))
+  T.eq(T.get(p), "bbbb\n")
   T.set(T.edit(T.root .. "/race2.txt"), 0, 1, { "mine" })
   T.put("race2.txt.race", "theirs\n")
   vim.cmd("write")
