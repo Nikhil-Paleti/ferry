@@ -130,6 +130,7 @@ local function forget(buf)
   if not s.saving then
     unsaved.drop(s) -- else settle() decides
   end
+  s.link:send("untrack", s.path)
 end
 
 local function attach(buf)
@@ -173,7 +174,7 @@ function M.open(buf, link, root, path)
     link:connect()
     link:wait_up(options().read_ms)
   end
-  local res, err = link:call("read", { path, root }, options().read_ms)
+  local res, err = link:call("read", { path, root, true }, options().read_ms)
   if not res then
     -- Leave no empty buffer that could be saved over the real file.
     if old then
@@ -342,6 +343,11 @@ function M.settle(buf, s)
       unsaved.keep(buf, s)
     end
     vim.api.nvim_exec_autocmds("BufWritePost", { buffer = buf, modeline = false })
+    if s.external then
+      local e = s.external
+      s.external = nil
+      M.changed(s.link, s.path, e[1], e[2])
+    end
   end
   if next_job then
     go_on()
@@ -399,6 +405,7 @@ function M.write(buf, link, target, bang)
       s = { link = link, path = name, bases = { "" } }
       files[buf] = s
       attach(buf)
+      link:request("read", { name, nil, true }, function() end)
     end
     vim.api.nvim_exec_autocmds("BufWritePre", { buffer = buf, modeline = false })
     M.save(buf, bang)
@@ -421,16 +428,99 @@ function M.write(buf, link, target, bang)
   say(('"%s" %dB saved'):format(target, res.size))
 end
 
---- After a reconnect: send what is waiting, and load what couldn't be read before.
-function M.resume(link)
+-- Changes made on the VM ----------------------------------------------------------------------
+
+local function find(link, path)
   for buf, s in pairs(files) do
-    if s.link == link and s.saving and s.saving.offline then
-      send_save(buf, s)
-    elseif s.link == link and s.unread and vim.api.nvim_buf_is_loaded(buf) then
-      vim.api.nvim_buf_call(buf, function()
-        vim.cmd("silent! edit!")
-      end)
+    if s.link == link and s.path == path then
+      return buf, s
     end
+  end
+end
+
+--- Changes only the lines that differ, so the cursor, marks and folds stay put. One undo step.
+local function reload(buf, s, data, h)
+  local scratch = vim.api.nvim_create_buf(false, true)
+  local ok = pcall(vim.api.nvim_buf_call, scratch, function()
+    vim.bo.undolevels = -1
+    fill(data)
+  end)
+  if ok then
+    local new = vim.api.nvim_buf_get_lines(scratch, 0, -1, false)
+    local old = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    local diff = (vim.text and vim.text.diff) or vim.diff
+    local hunks = diff(table.concat(old, "\n") .. "\n", table.concat(new, "\n") .. "\n", { result_type = "indices" })
+    s.filling = true
+    for i = #hunks, 1, -1 do
+      local a, an, b, bn = unpack(hunks[i])
+      local from = an == 0 and a or a - 1
+      vim.api.nvim_buf_set_lines(buf, from, from + an, false, vim.list_slice(new, b, b + bn - 1))
+    end
+    s.filling = nil
+    for _, o in ipairs({ "fileformat", "fileencoding", "bomb", "endofline" }) do
+      if vim.bo[buf][o] ~= vim.bo[scratch][o] then
+        vim.bo[buf][o] = vim.bo[scratch][o]
+      end
+    end
+    s.bases, s.conflict = { h }, nil
+    mark_saved(buf, s)
+    vim.api.nvim_exec_autocmds("FileChangedShellPost", { buffer = buf, modeline = false })
+  end
+  vim.api.nvim_buf_delete(scratch, { force = true })
+end
+
+--- The VM says `path` now has the text with hash `h` ("" = deleted).
+function M.changed(link, path, h, data)
+  local buf, s = find(link, path)
+  if not buf or not s.bases or vim.tbl_contains(s.bases, h) or not vim.api.nvim_buf_is_loaded(buf) then
+    return
+  end
+  if s.saving then
+    s.external = { h, data } -- decide once the save under way has its answer
+    return
+  end
+  if h == "" then
+    s.conflict = "gone"
+    warn(short(path) .. " was deleted on the VM. Its text is still here; :w! puts it back.")
+  elseif vim.bo[buf].modified then
+    if s.conflict ~= "changed" then
+      s.conflict = "changed"
+      warn(("%s changed on the VM and here. Your text is kept.\n:Ferry diff compares, :w! keeps yours, :e! takes the VM's."):format(short(path)))
+    end
+  elseif data and data ~= vim.NIL then
+    reload(buf, s, data, h)
+  else
+    link:request("read", { path }, function(res)
+      if res and res.data then
+        vim.schedule(function()
+          if files[buf] == s and not vim.bo[buf].modified and not s.saving then
+            reload(buf, s, res.data, res.hash)
+          end
+        end)
+      end
+    end)
+  end
+end
+
+--- After a reconnect: send what is waiting, then ask what changed while we were away.
+function M.resume(link)
+  local track = {}
+  for buf, s in pairs(files) do
+    if s.link == link then
+      if s.saving and s.saving.offline then
+        send_save(buf, s)
+      end
+      if s.bases then
+        track[s.path] = s.bases[1]
+      elseif s.unread and vim.api.nvim_buf_is_loaded(buf) then
+        vim.api.nvim_buf_call(buf, function()
+          vim.cmd("silent! edit!")
+        end)
+      end
+    end
+  end
+  if next(track) then
+    link:send("track", track)
   end
 end
 
