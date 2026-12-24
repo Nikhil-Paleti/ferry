@@ -422,6 +422,21 @@ function op.read(path, root, track)
   return reply
 end
 
+--- Many files at once, for lists of code locations. Stops when the total gets too big.
+function op.readmany(paths, budget)
+  local out = {}
+  for _, path in ipairs(paths) do
+    local st = uv.fs_stat(path)
+    if st and st.type == "file" and st.size <= budget then
+      out[path] = read_all(path)
+      budget = budget - st.size
+    else
+      out[path] = false
+    end
+  end
+  return out
+end
+
 --- After a reconnect: which of the laptop's open files changed meanwhile.
 function op.track(files)
   for path, h in pairs(files) do
