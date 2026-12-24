@@ -6,6 +6,10 @@ M.options = {
   stall_ms = 8000,
   --- Wait before connecting again; doubles each time, up to 10 seconds.
   retry_ms = 250,
+  --- How long opening a file may keep you waiting.
+  read_ms = 20000,
+  --- Only for ferry's own tests: allow a folder that also exists on this computer.
+  same_machine = false,
 }
 
 function M.set(opts)
