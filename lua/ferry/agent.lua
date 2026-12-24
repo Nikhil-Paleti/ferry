@@ -332,7 +332,8 @@ local function check(path)
   local changed = h ~= seen.hash
   tracked[path] = { hash = h, st = rst }
   if changed then
-    send({ 0, "changed", path, h, data and #data <= 2097152 and data or nil }, true)
+    -- In line with the replies: a change from before a save must not be heard after it.
+    send({ 0, "changed", path, h, data and #data <= 2097152 and data or nil })
   end
 end
 

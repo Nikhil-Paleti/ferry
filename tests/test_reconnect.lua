@@ -39,7 +39,8 @@ end)
 
 T.test("connection cut at every point of the answer", function()
   local _, new = cut_everywhere("out", 90, 3)
-  T.ok(new >= 20, "the save had already landed: " .. new)
+  -- How many depends on the system: a Mac reports the changed folder before it answers.
+  T.ok(new >= 10, "the save had already landed: " .. new)
 end)
 
 T.test("typing goes on without a connection, and is saved when it is back", function()
@@ -85,6 +86,34 @@ T.test("clean files catch up with the VM after a break", function()
   T.sleep(100)
   T.mode(nil)
   T.ok(T.wait(function() return vim.api.nvim_buf_get_lines(b, 0, 1, false)[1] == "newer" end, 12000))
+end)
+
+T.test("an old change that arrives late doesn't undo a newer save", function()
+  local function big(n)
+    return ((tostring(n)):rep(999) .. "\n"):rep(1900)
+  end
+  for n = 1, 8 do
+    T.edit(T.put("big" .. n, big(n)))
+  end
+  local p = T.put("late.txt", "one\n")
+  local b = T.edit(p)
+  -- Changes to big files fill the line, and one to this file waits behind them.
+  local relay = T.link().proc:get_pid()
+  vim.uv.kill(relay, "sigstop")
+  for n = 1, 8 do
+    T.put("big" .. n, big(9 - n))
+  end
+  T.put(p, "theirs\n")
+  T.sleep(500)
+  vim.uv.kill(relay, "sigcont")
+  vim.cmd("edit!")
+  T.eq(vim.api.nvim_buf_get_lines(b, 0, -1, false), { "theirs" })
+  T.set(b, 0, 1, { "mine" })
+  vim.cmd("write")
+  T.ok(T.saved(b, 8000))
+  T.sleep(500)
+  T.eq(vim.api.nvim_buf_get_lines(b, 0, -1, false), { "mine" })
+  T.eq(T.get(p), "mine\n")
 end)
 
 T.test("a stalled network is noticed, and typing and :w never wait for it", function()
