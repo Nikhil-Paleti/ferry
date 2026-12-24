@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for ssh: runs the command here, through a relay that can cut or stall the connection.
+for cmd; do :; done
+exec nvim -u NONE -i NONE -n -l "$FERRY_TESTS/relay.lua" "$cmd"
