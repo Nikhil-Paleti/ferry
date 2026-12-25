@@ -1,3 +1,5 @@
+<img src="logo.svg" width="96" alt="ferry" />
+
 # ferry
 
 Edit a repo on another machine from the Neovim on your own computer. Typing never waits for the
